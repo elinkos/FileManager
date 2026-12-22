@@ -1,0 +1,6 @@
+{
+  "name": "文件管理器",
+  "description": "主动识别合集并保护文件关联的智能安卓文件管理器，支持隐藏文件、安全回收站、存储查账、多规则批量更名与 LocalSend 局域网传输。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,184 @@
+package com.example
+
+import com.example.core.archive.ArchiveManager
+import com.example.core.archive.ArchivePasswordRequiredException
+import com.example.core.backend.NaturalSort
+import com.example.core.database.CorrectionMemoryEntity
+import com.example.core.model.*
+import com.example.core.resolver.CollectionResolver
+import com.example.core.resolver.MetadataSampler
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class CoreEngineTests {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    @Test
+    fun naturalSort_ordersChaptersCorrectly() {
+        val names = listOf("第10话.jpg", "第2话.jpg", "第1话.jpg", "003.jpg", "01.jpg")
+        val sorted = names.sortedWith { a, b -> NaturalSort.compareNames(a, b) }
+        assertEquals(listOf("01.jpg", "003.jpg", "第1话.jpg", "第2话.jpg", "第10话.jpg"), sorted)
+    }
+
+    @Test
+    fun archiveManager_blocksZipSlipAndWrapsFlatArchive() = runTest {
+        val maliciousZip = tmp.newFile("evil.zip")
+        ZipOutputStream(FileOutputStream(maliciousZip)).use { zos ->
+            zos.putNextEntry(ZipEntry("../../outside.txt"))
+            zos.write("bad".toByteArray())
+            zos.closeEntry()
+        }
+        val manager = ArchiveManager()
+        val res = manager.smartExtract(maliciousZip, tmp.newFolder("out"))
+        assertTrue(res.isFailure)
+        assertTrue(res.exceptionOrNull() is SecurityException)
+
+        val flatZip = tmp.newFile("comic_pack.zip")
+        ZipOutputStream(FileOutputStream(flatZip)).use { zos ->
+            for (i in 1..4) {
+                zos.putNextEntry(ZipEntry("0$i.jpg"))
+                zos.write(byteArrayOf(1, 2, 3))
+                zos.closeEntry()
+            }
+        }
+        val okOut = tmp.newFolder("ok_out")
+        val okRes = manager.smartExtract(flatZip, okOut).getOrThrow()
+        assertEquals(4, okRes.extractedCount)
+        assertTrue(okRes.wrappedInSubfolder)
+        assertTrue(File(okOut, "comic_pack/01.jpg").exists())
+    }
+
+    @Test
+    fun collectionResolver_recognizesFlatComicArchiveAndRespectsSuppression() = runTest {
+        val resolver = CollectionResolver(MetadataSampler(), ArchiveManager())
+        val cbz = tmp.newFile("Volume01.cbz")
+        ZipOutputStream(FileOutputStream(cbz)).use { zos ->
+            for (i in 1..12) {
+                zos.putNextEntry(ZipEntry("page_${i.toString().padStart(2, '0')}.jpg"))
+                zos.write(byteArrayOf(1, 2, 3))
+                zos.closeEntry()
+            }
+        }
+
+        val candidate = resolver.evaluateArchive(cbz, emptyList(), 0.80f, 0.55f)
+        assertNotNull(candidate)
+        assertEquals(CollectionType.COMIC, candidate!!.type)
+        assertEquals(CollectionStatus.CONFIRMED, candidate.status)
+        assertTrue(candidate.confidence >= 0.80f)
+
+        val suppressed = resolver.evaluateArchive(
+            cbz,
+            listOf(
+                CorrectionMemoryEntity(
+                    patternType = CorrectionPatternType.EXACT_PATH,
+                    pattern = cbz.absolutePath,
+                    action = CorrectionAction.SUPPRESS
+                )
+            ),
+            0.80f,
+            0.55f
+        )
+        assertNull(suppressed)
+    }
+
+    @Test
+    fun archiveManager_supportsAesEncryptedZipAndTarGzAnd7z() = runTest {
+        val manager = ArchiveManager()
+        val srcDir = tmp.newFolder("archive_src")
+        val f1 = File(srcDir, "alpha.txt").apply { writeText("hello alpha") }
+        val f2 = File(srcDir, "beta.txt").apply { writeText("hello beta") }
+
+        // 1. AES-256 encrypted ZIP
+        val encZip = File(tmp.root, "secret.zip")
+        manager.createArchive(
+            sources = listOf(f1, f2),
+            outputFile = encZip,
+            options = ArchivePackOptions(
+                archiveName = encZip.name,
+                format = ArchiveFormat.ZIP,
+                level = ZipCompressionLevel.NORMAL,
+                password = "pass123"
+            )
+        ).getOrThrow()
+
+        val inspectEnc = manager.inspectArchive(encZip).getOrThrow()
+        assertTrue(inspectEnc.isEncrypted)
+
+        val noPassRes = manager.smartExtract(encZip, tmp.newFolder("enc_fail"))
+        assertTrue(noPassRes.isFailure)
+        assertTrue(noPassRes.exceptionOrNull() is ArchivePasswordRequiredException)
+
+        val okEncDir = tmp.newFolder("enc_ok")
+        val okEncRes = manager.smartExtract(encZip, okEncDir, password = "pass123").getOrThrow()
+        assertEquals(2, okEncRes.extractedCount)
+        assertEquals("hello alpha", File(okEncDir, "secret/alpha.txt").readText())
+
+        // 2. TAR.GZ
+        val tarGz = File(tmp.root, "bundle.tar.gz")
+        manager.createArchive(
+            sources = listOf(f1, f2),
+            outputFile = tarGz,
+            options = ArchivePackOptions(archiveName = tarGz.name, format = ArchiveFormat.TAR_GZ)
+        ).getOrThrow()
+        val tarOut = tmp.newFolder("tar_out")
+        val tarRes = manager.smartExtract(tarGz, tarOut).getOrThrow()
+        assertEquals(2, tarRes.extractedCount)
+        assertEquals("hello beta", File(tarOut, "bundle/beta.txt").readText())
+
+        // 3. 7z
+        val sevenZ = File(tmp.root, "pack.7z")
+        manager.createArchive(
+            sources = listOf(f1, f2),
+            outputFile = sevenZ,
+            options = ArchivePackOptions(archiveName = sevenZ.name, format = ArchiveFormat.SEVEN_Z)
+        ).getOrThrow()
+        val inspect7z = manager.inspectArchive(sevenZ).getOrThrow()
+        assertEquals(2, inspect7z.entries.size)
+        val out7z = tmp.newFolder("out_7z")
+        val res7z = manager.smartExtract(sevenZ, out7z).getOrThrow()
+        assertEquals(2, res7z.extractedCount)
+        assertEquals("hello alpha", File(out7z, "pack/alpha.txt").readText())
+    }
+
+    @Test
+    fun archiveManager_smartExtractWithCandidates_matchesRightPasswordAndReportsMiss() = runTest {
+        val manager = ArchiveManager()
+        val src = tmp.newFile("note.txt").apply { writeText("vault content") }
+        val encZip = File(tmp.root, "protected.zip")
+        manager.createArchive(
+            sources = listOf(src),
+            outputFile = encZip,
+            options = ArchivePackOptions(
+                archiveName = encZip.name,
+                format = ArchiveFormat.ZIP,
+                password = "right_password_42"
+            )
+        ).getOrThrow()
+
+        val wrongOnly = listOf(
+            ArchivePasswordEntry(id = "p1", label = "错1", password = "wrong1"),
+            ArchivePasswordEntry(id = "p2", label = "错2", password = "wrong2")
+        )
+        val missRes = manager.smartExtractWithCandidates(encZip, tmp.newFolder("miss_out"), wrongOnly)
+        assertTrue(missRes.isFailure)
+        assertTrue(missRes.exceptionOrNull() is ArchivePasswordRequiredException)
+
+        val withRight = wrongOnly + ArchivePasswordEntry(id = "p3", label = "漫画组", password = "right_password_42")
+        val hitOut = tmp.newFolder("hit_out")
+        val (extractRes, matchedEntry) = manager.smartExtractWithCandidates(encZip, hitOut, withRight).getOrThrow()
+        assertNotNull(matchedEntry)
+        assertEquals("p3", matchedEntry!!.id)
+        assertEquals(1, extractRes.extractedCount)
+        assertEquals("vault content", File(hitOut, "protected/note.txt").readText())
+    }
+}
+

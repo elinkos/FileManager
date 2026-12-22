@@ -1,0 +1,791 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.core.backend.HashUtils
+import com.example.core.backend.IoDispatchers
+import com.example.core.model.*
+import com.example.ui.ConflictDialogState
+import com.example.ui.PreviewModalState
+import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.SemanticSuccess
+import com.example.ui.theme.SemanticWarning
+import kotlinx.coroutines.withContext
+import java.io.BufferedReader
+import java.io.File
+import java.io.FileInputStream
+import java.io.InputStreamReader
+import java.nio.charset.Charset
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun CollectionTypeBadge(type: CollectionType, modifier: Modifier = Modifier) {
+    val (bg, fg) = when (type) {
+        CollectionType.COMIC -> Color(0xFFCCFBF1) to Color(0xFF0F766E)
+        CollectionType.ALBUM -> Color(0xFFFEF3C7) to Color(0xFFB45309)
+        CollectionType.SERIES -> Color(0xFFE0E7FF) to Color(0xFF3730A3)
+        CollectionType.COURSE, CollectionType.PROJECT -> Color(0xFFDCFCE7) to Color(0xFF15803D)
+        CollectionType.PHOTO_SET -> Color(0xFFFCE7F3) to Color(0xFFBE185D)
+        CollectionType.ARCHIVE -> Color(0xFFF1F5F9) to Color(0xFF334155)
+        CollectionType.UNKNOWN -> Color(0xFFF1F5F9) to Color(0xFF64748B)
+    }
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(6.dp),
+        modifier = modifier
+    ) {
+        Text(
+            text = type.displayName,
+            color = fg,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+fun ConfidencePill(confidence: Float, modifier: Modifier = Modifier) {
+    val pct = (confidence * 100).toInt()
+    val color = when {
+        confidence >= 0.80f -> SemanticSuccess
+        confidence >= 0.55f -> SemanticWarning
+        else -> MaterialTheme.colorScheme.outline
+    }
+    Surface(
+        color = color.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(20.dp),
+        modifier = modifier
+    ) {
+        Text(
+            text = "置信度 $pct%",
+            color = color,
+            style = MaterialTheme.typography.labelSmall,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+fun ConflictPolicyDialog(
+    state: ConflictDialogState,
+    onDismiss: () -> Unit
+) {
+    var selected by remember { mutableStateOf(ConflictPolicy.KEEP_BOTH) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(state.title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(state.message, style = MaterialTheme.typography.bodyMedium)
+                ConflictPolicy.entries.forEach { policy ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { selected = policy }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = selected == policy, onClick = { selected = policy })
+                        Spacer(Modifier.width(8.dp))
+                        Text(policy.displayName, style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { state.onConfirm(selected) },
+                modifier = Modifier.testTag("conflict_confirm_button")
+            ) {
+                Text("确认执行")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+@Composable
+fun FilePreviewModal(
+    state: PreviewModalState,
+    savedPasswords: List<ArchivePasswordEntry> = emptyList(),
+    onDismiss: () -> Unit,
+    onOpenExternal: (FileNode) -> Unit,
+    onComputeHashes: (FileNode) -> Unit,
+    onSaveText: (FileNode, String, String) -> Unit,
+    onReloadArchiveCharset: (FileNode, String) -> Unit,
+    onExtractArchiveSmart: (FileNode, String, String?, Boolean, Boolean, Boolean, String?) -> Unit,
+    onExtractArchiveEntry: (FileNode, ArchiveEntryNode, String, String?) -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp),
+            shape = RoundedCornerShape(20.dp),
+            tonalElevation = 4.dp
+        ) {
+            when (state) {
+                is PreviewModalState.ImagePreview -> ImagePreviewContent(state.node, onDismiss, onOpenExternal)
+                is PreviewModalState.TextPreview -> ChunkedTextViewerContent(
+                    node = state.node,
+                    initialCharset = state.charset,
+                    onDismiss = onDismiss,
+                    onOpenExternal = onOpenExternal,
+                    onSaveText = onSaveText
+                )
+                is PreviewModalState.ArchivePreview -> ArchivePreviewContent(
+                    state = state,
+                    savedPasswords = savedPasswords,
+                    onDismiss = onDismiss,
+                    onReloadCharset = onReloadArchiveCharset,
+                    onExtractSmart = onExtractArchiveSmart,
+                    onExtractSingle = onExtractArchiveEntry
+                )
+                is PreviewModalState.DetailsAndHash -> DetailsAndHashContent(
+                    state = state,
+                    onDismiss = onDismiss,
+                    onOpenExternal = onOpenExternal,
+                    onComputeHashes = onComputeHashes
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImagePreviewContent(
+    node: FileNode,
+    onDismiss: () -> Unit,
+    onOpenExternal: (FileNode) -> Unit
+) {
+    val ctx = LocalContext.current
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                node.name,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = { onOpenExternal(node) }) {
+                Icon(Icons.Default.OpenInNew, contentDescription = "使用外部应用打开")
+            }
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Default.Close, contentDescription = "关闭预览")
+            }
+        }
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(Color(0xFF0F172A)),
+            contentAlignment = Alignment.Center
+        ) {
+            AsyncImage(
+                model = ImageRequest.Builder(ctx)
+                    .data(node.ref.uri ?: File(node.ref.path))
+                    .size(1600)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = node.name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+/**
+ * Streaming chunked text viewer + lightweight editor (<= 256 KB) per SDD 6.5.
+ */
+@Composable
+private fun ChunkedTextViewerContent(
+    node: FileNode,
+    initialCharset: String,
+    onDismiss: () -> Unit,
+    onOpenExternal: (FileNode) -> Unit,
+    onSaveText: (FileNode, String, String) -> Unit
+) {
+    var charsetName by remember { mutableStateOf(initialCharset) }
+    var searchQuery by remember { mutableStateOf("") }
+    var lines by remember { mutableStateOf<List<String>>(emptyList()) }
+    var truncated by remember { mutableStateOf(false) }
+
+    val canEdit = node.ref.backendType == BackendType.LOCAL && node.size <= 256L * 1024L
+    var isEditing by remember { mutableStateOf(false) }
+    var editBuffer by remember { mutableStateOf("") }
+
+    LaunchedEffect(node.ref.path, charsetName) {
+        withContext(IoDispatchers.scan) {
+            val loaded = mutableListOf<String>()
+            var hitCap = false
+            runCatching {
+                val cs = runCatching { Charset.forName(charsetName) }.getOrDefault(Charsets.UTF_8)
+                BufferedReader(InputStreamReader(FileInputStream(File(node.ref.path)), cs), 16 * 1024).use { reader ->
+                    var line = reader.readLine()
+                    while (line != null) {
+                        loaded.add(line)
+                        if (loaded.size >= 1500) {
+                            hitCap = true
+                            break
+                        }
+                        line = reader.readLine()
+                    }
+                }
+            }
+            lines = loaded
+            truncated = hitCap
+            if (canEdit && !hitCap) {
+                editBuffer = loaded.joinToString("\n")
+            }
+        }
+    }
+
+    val displayedLines = remember(lines, searchQuery) {
+        if (searchQuery.isBlank()) lines.mapIndexed { idx, s -> (idx + 1) to s }
+        else lines.mapIndexedNotNull { idx, s ->
+            if (s.contains(searchQuery, ignoreCase = true)) (idx + 1) to s else null
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(node.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            FilterChip(
+                selected = charsetName == "GBK",
+                onClick = { charsetName = if (charsetName == "UTF-8") "GBK" else "UTF-8" },
+                label = { Text(charsetName) }
+            )
+            if (canEdit) {
+                Spacer(Modifier.width(6.dp))
+                FilterChip(
+                    selected = isEditing,
+                    onClick = {
+                        if (!isEditing) editBuffer = lines.joinToString("\n")
+                        isEditing = !isEditing
+                    },
+                    label = { Text(if (isEditing) "只读" else "编辑") }
+                )
+            }
+            IconButton(onClick = { onOpenExternal(node) }) {
+                Icon(Icons.Default.OpenInNew, contentDescription = "外部打开")
+            }
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Default.Close, contentDescription = "关闭")
+            }
+        }
+
+        if (isEditing) {
+            OutlinedTextField(
+                value = editBuffer,
+                onValueChange = { editBuffer = it },
+                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { isEditing = false }, modifier = Modifier.weight(1f)) {
+                    Text("取消编辑")
+                }
+                Button(
+                    onClick = {
+                        onSaveText(node, editBuffer, charsetName)
+                        lines = editBuffer.lines()
+                        isEditing = false
+                    },
+                    modifier = Modifier.weight(1f).testTag("save_text_edit_button")
+                ) {
+                    Text("保存文件")
+                }
+            }
+        } else {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("文内查找...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+            )
+            if (truncated) {
+                Text("流式预览已限制首 1,500 行以保障内存安全（超过 256KB 为只读模式）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+            }
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(8.dp)
+            ) {
+                items(displayedLines, key = { it.first }) { (num, text) ->
+                    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                        Text(
+                            text = num.toString().padStart(4, ' '),
+                            fontFamily = MonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.width(44.dp)
+                        )
+                        Text(
+                            text = text,
+                            fontFamily = MonoFontFamily,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArchivePreviewContent(
+    state: PreviewModalState.ArchivePreview,
+    savedPasswords: List<ArchivePasswordEntry>,
+    onDismiss: () -> Unit,
+    onReloadCharset: (FileNode, String) -> Unit,
+    onExtractSmart: (FileNode, String, String?, Boolean, Boolean, Boolean, String?) -> Unit,
+    onExtractSingle: (FileNode, ArchiveEntryNode, String, String?) -> Unit
+) {
+    val node = state.node
+    val entries = state.entries
+    val charset = state.charset
+    var password by remember { mutableStateOf("") }
+    var showPwPlain by remember { mutableStateOf(false) }
+    var rememberNewPw by remember { mutableStateOf(true) }
+    var newPwLabel by remember { mutableStateOf("") }
+    var autoRegisterCollection by remember { mutableStateOf(true) }
+    var trashSourceAfter by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.FolderZip, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(node.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val statusHint = buildString {
+                    append("共 ${entries.size} 个条目")
+                    if (state.isEncrypted) append(" · 已加密")
+                    if (state.isSplitArchive) append(" · 分卷压缩")
+                }
+                Text(statusHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            FilterChip(
+                selected = charset == "GBK",
+                onClick = { onReloadCharset(node, if (charset == "UTF-8") "GBK" else "UTF-8") },
+                label = { Text(charset) }
+            )
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Default.Close, contentDescription = "关闭")
+            }
+        }
+
+        if (state.isEncrypted) {
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text("解压密码（AES/标准加密）") },
+                singleLine = true,
+                visualTransformation = if (showPwPlain) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showPwPlain = !showPwPlain }) {
+                        Icon(
+                            if (showPwPlain) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = "切换显示密码"
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().testTag("archive_password_input")
+            )
+            if (savedPasswords.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    item(key = "auto_try") {
+                        FilledTonalButton(
+                            onClick = {
+                                onExtractSmart(node, charset, null, autoRegisterCollection, trashSourceAfter, true, null)
+                            },
+                            modifier = Modifier.testTag("auto_try_password_vault_btn")
+                        ) {
+                            Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("密码本自动试密 (${savedPasswords.size})")
+                        }
+                    }
+                    items(savedPasswords.take(8), key = { it.id }) { pw ->
+                        AssistChip(
+                            onClick = { password = pw.password },
+                            label = { Text(pw.label, maxLines = 1) },
+                            leadingIcon = { Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                        )
+                    }
+                }
+            }
+            if (password.isNotEmpty() && savedPasswords.none { it.password == password }) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Checkbox(checked = rememberNewPw, onCheckedChange = { rememberNewPw = it })
+                    Text("解压后记住至密码本", style = MaterialTheme.typography.bodySmall)
+                    if (rememberNewPw) {
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedTextField(
+                            value = newPwLabel,
+                            onValueChange = { newPwLabel = it },
+                            placeholder = { Text("备注(如来源组)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Checkbox(checked = autoRegisterCollection, onCheckedChange = { autoRegisterCollection = it })
+            Text("解压后自动注册为合集", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+            Checkbox(checked = trashSourceAfter, onCheckedChange = { trashSourceAfter = it })
+            Text("原包移入回收站", style = MaterialTheme.typography.bodySmall)
+        }
+
+        Button(
+            onClick = {
+                val saveLabel = if (password.isNotEmpty() && rememberNewPw && savedPasswords.none { it.password == password }) {
+                    newPwLabel.ifBlank { node.name.substringBeforeLast('.') }
+                } else null
+                onExtractSmart(
+                    node,
+                    charset,
+                    password.takeIf { it.isNotEmpty() },
+                    autoRegisterCollection,
+                    trashSourceAfter,
+                    false,
+                    saveLabel
+                )
+            },
+            modifier = Modifier.fillMaxWidth().testTag("smart_extract_button")
+        ) {
+            Icon(Icons.Default.Unarchive, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("智能解压（防散落 + Zip Slip 校验）")
+        }
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(modifier = Modifier.weight(1f)) {
+            itemsIndexed(entries.take(300), key = { _, e -> e.path }) { _, entry ->
+                ListItem(
+                    headlineContent = { Text(entry.path, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = {
+                        Text(if (entry.isDirectory) "目录" else HashUtils.formatSize(entry.size), style = MaterialTheme.typography.labelSmall)
+                    },
+                    leadingContent = {
+                        Icon(
+                            if (entry.isDirectory) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
+                            contentDescription = null
+                        )
+                    },
+                    modifier = Modifier.clickable(enabled = !entry.isDirectory) {
+                        onExtractSingle(node, entry, charset, password.takeIf { it.isNotEmpty() })
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailsAndHashContent(
+    state: PreviewModalState.DetailsAndHash,
+    onDismiss: () -> Unit,
+    onOpenExternal: (FileNode) -> Unit,
+    onComputeHashes: (FileNode) -> Unit
+) {
+    val node = state.node
+    val df = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text("文件详情与哈希校验", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "关闭") }
+        }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(node.name, style = MaterialTheme.typography.titleMedium)
+                Text("路径: ${node.ref.path}", style = MaterialTheme.typography.bodySmall, fontFamily = MonoFontFamily)
+                Text("后端: ${node.ref.backendType.displayName}  ·  隐藏: ${if (node.isHidden) "是" else "否"}", style = MaterialTheme.typography.bodySmall)
+                Text("大小: ${HashUtils.formatSize(node.size)} (${node.size} B)", style = MaterialTheme.typography.bodySmall)
+                Text("MIME: ${node.mimeType}", style = MaterialTheme.typography.bodySmall)
+                Text("修改时间: ${df.format(Date(node.modified))}", style = MaterialTheme.typography.bodySmall)
+                Text("创建时间: ${df.format(Date(node.created))}", style = MaterialTheme.typography.bodySmall)
+                node.collectionName?.let {
+                    Text("所属合集: $it (${node.collectionStatus?.displayName ?: ""})", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
+        if (!node.isDirectory) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { onComputeHashes(node) },
+                    enabled = !state.computingHash,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Fingerprint, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (state.computingHash) "计算中..." else "计算 MD5/SHA")
+                }
+                Button(onClick = { onOpenExternal(node) }, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.OpenInNew, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("外部打开")
+                }
+            }
+        }
+
+        state.hashes?.let { (md5, sha1, sha256) ->
+            Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("MD5: $md5", fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall)
+                    Text("SHA-1: $sha1", fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall)
+                    Text("SHA-256: $sha256", fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun IncomingTransferConsentDialog(
+    prompt: com.example.core.transfer.IncomingTransferPrompt,
+    onConfirm: (IncomingTransferDecision) -> Unit,
+    onReject: () -> Unit
+) {
+    var selectedIds by remember(prompt.sessionId) {
+        mutableStateOf(prompt.offeredFiles.map { it.fileId }.toSet())
+    }
+    var disposition by remember(prompt.sessionId) {
+        mutableStateOf(ReceiveDisposition.PENDING_INTAKE)
+    }
+    var collectionName by remember(prompt.sessionId) {
+        mutableStateOf(prompt.collectionTitle ?: "接收合集_${prompt.sessionId.take(4)}")
+    }
+    var collectionType by remember(prompt.sessionId) {
+        mutableStateOf(CollectionType.PROJECT)
+    }
+    var trustPeer by remember(prompt.sessionId) { mutableStateOf(false) }
+
+    val selectedBytes = remember(selectedIds, prompt.offeredFiles) {
+        prompt.offeredFiles.filter { it.fileId in selectedIds }.sumOf { it.size }
+    }
+    val allSelected = selectedIds.size == prompt.offeredFiles.size
+
+    AlertDialog(
+        onDismissRequest = onReject,
+        title = { Text("收到 LocalSend 传输请求") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("发送方: ${prompt.peerAlias}", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "设备指纹: ${prompt.peerFingerprint.take(12)} · ${prompt.filesCount} 文件 (${HashUtils.formatSize(prompt.totalBytes)})",
+                    fontFamily = MonoFontFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                prompt.collectionTitle?.let { title ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            "对方建议合集: $title",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                // Selective file acceptance
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "选择接收文件 (${selectedIds.size}/${prompt.offeredFiles.size} · ${HashUtils.formatSize(selectedBytes)})",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = {
+                        selectedIds = if (allSelected) emptySet() else prompt.offeredFiles.map { it.fileId }.toSet()
+                    }) {
+                        Text(if (allSelected) "全不选" else "全选")
+                    }
+                }
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 150.dp)
+                ) {
+                    LazyColumn(modifier = Modifier.padding(4.dp)) {
+                        items(prompt.offeredFiles, key = { it.fileId }) { offer ->
+                            val checked = offer.fileId in selectedIds
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        selectedIds = if (checked) selectedIds - offer.fileId else selectedIds + offer.fileId
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    onCheckedChange = { c ->
+                                        selectedIds = if (c) selectedIds + offer.fileId else selectedIds - offer.fileId
+                                    }
+                                )
+                                Text(
+                                    offer.fileName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    HashUtils.formatSize(offer.size),
+                                    fontFamily = MonoFontFamily,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Flexible Receive Disposition
+                Text("接收去向", style = MaterialTheme.typography.labelMedium)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(ReceiveDisposition.entries, key = { it.name }) { mode ->
+                        FilterChip(
+                            selected = disposition == mode,
+                            onClick = { disposition = mode },
+                            label = { Text(mode.displayName) }
+                        )
+                    }
+                }
+
+                if (disposition == ReceiveDisposition.NEW_COLLECTION) {
+                    OutlinedTextField(
+                        value = collectionName,
+                        onValueChange = { collectionName = it },
+                        label = { Text("新建合集名称") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(CollectionType.entries.filter { it != CollectionType.UNKNOWN }, key = { it.name }) { ct ->
+                            FilterChip(
+                                selected = collectionType == ct,
+                                onClick = { collectionType = ct },
+                                label = { Text(ct.displayName) }
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        when (disposition) {
+                            ReceiveDisposition.PENDING_INTAKE -> "安全放入「待归档」队列，稍后可一键建合集或存普通文件，不会散落。"
+                            ReceiveDisposition.DIRECT_FOLDER -> "直接写入系统下载目录 LocalSendDirect 文件夹。"
+                            else -> ""
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { trustPeer = !trustPeer }
+                ) {
+                    Checkbox(checked = trustPeer, onCheckedChange = { trustPeer = it })
+                    Text("信任此设备（后续传输自动接收至待归档）", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = selectedIds.isNotEmpty(),
+                onClick = {
+                    onConfirm(
+                        IncomingTransferDecision(
+                            acceptedFileIds = selectedIds,
+                            disposition = disposition,
+                            targetCollectionName = collectionName.takeIf { disposition == ReceiveDisposition.NEW_COLLECTION },
+                            targetCollectionType = collectionType,
+                            trustThisPeer = trustPeer
+                        )
+                    )
+                },
+                modifier = Modifier.testTag("confirm_incoming_transfer_button")
+            ) {
+                Text("接收 (${selectedIds.size})")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onReject,
+                modifier = Modifier.testTag("reject_incoming_transfer_button")
+            ) {
+                Text("拒绝")
+            }
+        }
+    )
+}
