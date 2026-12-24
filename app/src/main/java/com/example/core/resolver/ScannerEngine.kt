@@ -112,7 +112,7 @@ class ScannerEngine(
                     }
 
                     // Gather already-resolved direct child collections for multi-module umbrella detection
-                    val childEntries = directSubdirs.mapNotNull { resolvedByPath[it.absolutePath] }
+                    val childEntries = directDirs.mapNotNull { resolvedByPath[it.absolutePath] }
                     val childCandidates = childEntries.map { it.second }
 
                     // Evaluate folder as candidate collection
