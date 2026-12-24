@@ -85,6 +85,19 @@ data class ArchiveEntryNode(
     val modified: Long
 )
 
+enum class SequenceStyle(val label: String) {
+    DIGITS("数字 001"),
+    UPPER_ALPHA("大写字母 A-Z"),
+    LOWER_ALPHA("小写字母 a-z"),
+    ROMAN("罗马数字 I-II-III")
+}
+
+enum class WidthConvertMode(val label: String) {
+    UNCHANGED("不变"),
+    TO_HALF("全角转半角"),
+    TO_FULL("半角转全角")
+}
+
 sealed interface RenameRule {
     val id: String
     val enabled: Boolean
@@ -92,14 +105,22 @@ sealed interface RenameRule {
     data class FindReplace(
         override val id: String,
         override val enabled: Boolean = true,
-        val find: String,
-        val replace: String,
+        val find: String = "",
+        val replace: String = "",
         val useRegex: Boolean = false,
         val useWildcard: Boolean = false,
         val ignoreCase: Boolean = true,
+        val firstOnly: Boolean = false,
         val deleteFromStartOffset: Int? = null,
         val deleteCount: Int = 0,
-        val deleteFromEnd: Boolean = false
+        val deleteFromEnd: Boolean = false,
+        val deleteBetweenStart: String = "",
+        val deleteBetweenEnd: String = "",
+        val includeDelimiters: Boolean = true,
+        val stripSpaces: Boolean = false,
+        val stripDigits: Boolean = false,
+        val stripLetters: Boolean = false,
+        val stripChars: String = ""
     ) : RenameRule
 
     data class InsertAffix(
@@ -108,7 +129,10 @@ sealed interface RenameRule {
         val prefix: String = "",
         val suffix: String = "",
         val insertOffset: Int? = null,
-        val insertText: String = ""
+        val insertFromEnd: Boolean = false,
+        val insertText: String = "",
+        val insertBeforeMatch: String = "",
+        val insertAfterMatch: String = ""
     ) : RenameRule
 
     data class SequenceNumber(
@@ -118,7 +142,11 @@ sealed interface RenameRule {
         val step: Int = 1,
         val padding: Int = 3,
         val atStart: Boolean = true,
+        val insertOffset: Int? = null,
         val separator: String = "_",
+        val numberPrefix: String = "",
+        val numberSuffix: String = "",
+        val style: SequenceStyle = SequenceStyle.DIGITS,
         val sortBy: RenameSortBy = RenameSortBy.NATURAL_NAME
     ) : RenameRule
 
@@ -126,14 +154,21 @@ sealed interface RenameRule {
         override val id: String,
         override val enabled: Boolean = true,
         val caseMode: CaseMode = CaseMode.UNCHANGED,
+        val widthMode: WidthConvertMode = WidthConvertMode.UNCHANGED,
+        val collapseSpaces: Boolean = false,
+        val normalizeSeparatorTo: String = "",
         val newExtension: String? = null,
-        val removeExtension: Boolean = false
+        val addExtension: String? = null,
+        val removeExtension: Boolean = false,
+        val extCaseMode: CaseMode = CaseMode.UNCHANGED,
+        val extReplaceFind: String = "",
+        val extReplaceWith: String = ""
     ) : RenameRule
 
     data class TemplateVars(
         override val id: String,
         override val enabled: Boolean = true,
-        val pattern: String // {CollectionName}, {ParentDir}, {Index}, {Date}, {Name}, {EXIF:DateTaken}, {EXIF:Model}, {ID3:Artist}, {ID3:Album}, {ID3:Title}, {ID3:Track}
+        val pattern: String
     ) : RenameRule
 }
 
@@ -141,7 +176,8 @@ enum class CaseMode(val label: String) {
     UNCHANGED("不变"),
     LOWER("全小写"),
     UPPER("全大写"),
-    TITLE("首字母大写")
+    TITLE("首字母大写"),
+    SENTENCE("句首大写")
 }
 
 @Immutable

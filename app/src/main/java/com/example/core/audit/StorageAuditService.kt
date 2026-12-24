@@ -14,7 +14,41 @@ data class CleanupCandidate(
     val name: String,
     val size: Long,
     val isDirectory: Boolean,
-    val category: String
+    val category: String,
+    val modified: Long = 0L
+)
+
+enum class DuplicateScopeMode(val displayName: String) {
+    GLOBAL("全局索引"),
+    SINGLE_FOLDER("指定文件夹"),
+    COMPARE_TWO_FOLDERS("对比两个文件夹")
+}
+
+data class ScopedDuplicateMember(
+    val filePath: String,
+    val fileName: String,
+    val size: Long,
+    val modified: Long,
+    val sideTag: String? = null, // "A" or "B" in compare mode
+    val collectionId: Long? = null,
+    val collectionName: String? = null,
+    val isProtected: Boolean = false
+)
+
+data class ScopedDuplicateGroup(
+    val key: String,
+    val singleSizeBytes: Long,
+    val members: List<ScopedDuplicateMember>,
+    val isNameSizeFastMatch: Boolean = false,
+    val isOver4GbSample: Boolean = false
+) {
+    val reclaimableBytes: Long get() = singleSizeBytes * (members.size - 1).coerceAtLeast(0)
+}
+
+data class FolderDiffResult(
+    val duplicateGroups: List<ScopedDuplicateGroup>,
+    val onlyInA: List<ScopedDuplicateMember>,
+    val onlyInB: List<ScopedDuplicateMember>
 )
 
 class StorageAuditService(private val db: AppDatabase) {
@@ -240,15 +274,153 @@ class StorageAuditService(private val db: AppDatabase) {
             if (!f.exists()) continue
             when {
                 !e.isDirectory && e.size == 0L && e.name != ".nomedia" ->
-                    list.add(CleanupCandidate(e.path, e.name, 0L, false, "0 字节空文件"))
+                    list.add(CleanupCandidate(e.path, e.name, 0L, false, "0 字节空文件", e.modified))
                 !e.isDirectory && e.ext in junkExts ->
-                    list.add(CleanupCandidate(e.path, e.name, e.size, false, "临时/日志残留"))
+                    list.add(CleanupCandidate(e.path, e.name, e.size, false, "临时/日志残留", e.modified))
                 !e.isDirectory && e.ext == "apk" ->
-                    list.add(CleanupCandidate(e.path, e.name, e.size, false, "APK 安装包"))
+                    list.add(CleanupCandidate(e.path, e.name, e.size, false, "APK 安装包", e.modified))
                 e.isDirectory && (f.list()?.isEmpty() == true) && !e.name.startsWith(".") ->
-                    list.add(CleanupCandidate(e.path, e.name, 0L, true, "空文件夹"))
+                    list.add(CleanupCandidate(e.path, e.name, 0L, true, "空文件夹", e.modified))
             }
         }
         list.take(200)
+    }
+
+    suspend fun findDuplicatesInScope(
+        mode: DuplicateScopeMode,
+        folderA: String = "",
+        folderB: String = "",
+        recursive: Boolean = true,
+        minSizeBytes: Long = 0L,
+        category: FileCategory? = null,
+        matchByNameAndSizeOnly: Boolean = false
+    ): Result<FolderDiffResult> = withContext(IoDispatchers.heavy) {
+        runCatching {
+            val allowedExts = category?.let { com.example.core.resolver.MetadataSampler.extensionsForCategory(it).toSet() }
+            val activeCols = db.collectionDao().getAllSync().associateBy { it.id }
+
+            fun matchesFilter(file: File): Boolean {
+                if (!file.isFile) return false
+                if (file.length() <= 0L || file.length() < minSizeBytes) return false
+                if (allowedExts != null && file.extension.lowercase() !in allowedExts) return false
+                return true
+            }
+
+            fun collectFolderFiles(path: String): List<File> {
+                val root = File(path.trim())
+                if (!root.exists() || !root.isDirectory) return emptyList()
+                return if (recursive) {
+                    root.walkTopDown().onEnter { it.name != ".mng_trash" && it.name != ".mng_trash_fallback" }
+                        .filter { matchesFilter(it) }.take(15000).toList()
+                } else {
+                    root.listFiles()?.filter { matchesFilter(it) } ?: emptyList()
+                }
+            }
+
+            suspend fun toMember(file: File, sideTag: String?): ScopedDuplicateMember {
+                val idx = db.fileIndexDao().getByPath(file.absolutePath)
+                val cm = db.collectionDao().getMemberByPath(file.absolutePath)
+                val isProt = cm?.role == MemberRole.COVER || cm?.role == MemberRole.METADATA
+                return ScopedDuplicateMember(
+                    filePath = file.absolutePath,
+                    fileName = file.name,
+                    size = file.length(),
+                    modified = file.lastModified(),
+                    sideTag = sideTag,
+                    collectionId = idx?.collectionId,
+                    collectionName = idx?.collectionId?.let { activeCols[it]?.name } ?: idx?.collectionName,
+                    isProtected = isProt
+                )
+            }
+
+            val itemsA: List<Pair<File, String?>> = when (mode) {
+                DuplicateScopeMode.GLOBAL -> {
+                    db.fileIndexDao().getAllFilesSync()
+                        .map { File(it.path) }
+                        .filter { it.exists() && matchesFilter(it) }
+                        .map { it to null }
+                }
+                DuplicateScopeMode.SINGLE_FOLDER -> collectFolderFiles(folderA).map { it to null }
+                DuplicateScopeMode.COMPARE_TWO_FOLDERS -> collectFolderFiles(folderA).map { it to "A" }
+            }
+            val itemsB: List<Pair<File, String?>> = if (mode == DuplicateScopeMode.COMPARE_TWO_FOLDERS) {
+                collectFolderFiles(folderB).map { it to "B" }
+            } else emptyList()
+
+            val combined = (itemsA + itemsB).distinctBy { it.first.absolutePath }
+            val fourGb = 4L * 1024 * 1024 * 1024
+
+            if (matchByNameAndSizeOnly) {
+                val groups = combined.groupBy { "${it.first.name.lowercase()}::${it.first.length()}" }
+                    .filterValues { list ->
+                        list.size >= 2 && (mode != DuplicateScopeMode.COMPARE_TWO_FOLDERS ||
+                            (list.any { it.second == "A" } && list.any { it.second == "B" }))
+                    }
+                    .map { (k, list) ->
+                        val members = list.map { (f, side) -> toMember(f, side) }
+                        ScopedDuplicateGroup(k, list.first().first.length(), members, isNameSizeFastMatch = true)
+                    }
+                    .sortedByDescending { it.reclaimableBytes }
+
+                val dupPaths = groups.flatMap { g -> g.members.map { it.filePath } }.toSet()
+                val onlyA = if (mode == DuplicateScopeMode.COMPARE_TWO_FOLDERS) {
+                    itemsA.filter { it.first.absolutePath !in dupPaths }.take(200).map { toMember(it.first, "A") }
+                } else emptyList()
+                val onlyB = if (mode == DuplicateScopeMode.COMPARE_TWO_FOLDERS) {
+                    itemsB.filter { it.first.absolutePath !in dupPaths }.take(200).map { toMember(it.first, "B") }
+                } else emptyList()
+                return@runCatching FolderDiffResult(groups, onlyA, onlyB)
+            }
+
+            // Content hash mode: Size -> Fast 4KB sample -> SHA-256 / Deterministic >4GB sample
+            val sizeGroups = combined.groupBy { it.first.length() }.filterValues { it.size >= 2 }
+            val fastMap = mutableMapOf<String, MutableList<Pair<File, String?>>>()
+            for ((_, list) in sizeGroups) {
+                for (pair in list) {
+                    val fast = HashUtils.fastSampleHash(pair.first) ?: continue
+                    fastMap.getOrPut(fast) { mutableListOf() }.add(pair)
+                }
+            }
+
+            val resultGroups = mutableListOf<ScopedDuplicateGroup>()
+            for ((_, fastList) in fastMap.filterValues { it.size >= 2 }) {
+                val fullMap = mutableMapOf<String, Pair<Boolean, MutableList<Pair<File, String?>>>>()
+                for (pair in fastList) {
+                    val isOver4G = pair.first.length() > fourGb
+                    val hash = if (isOver4G) {
+                        HashUtils.deterministicLargeSampleSha256(pair.first)
+                    } else {
+                        pair.first.inputStream().buffered().use { HashUtils.streamDigest(it, "SHA-256") }
+                    } ?: continue
+                    fullMap.getOrPut(hash) { isOver4G to mutableListOf() }.second.add(pair)
+                }
+                for ((hash, hp) in fullMap) {
+                    val (isOver4G, list) = hp
+                    if (list.size < 2) continue
+                    if (mode == DuplicateScopeMode.COMPARE_TWO_FOLDERS &&
+                        !(list.any { it.second == "A" } && list.any { it.second == "B" })
+                    ) continue
+                    resultGroups.add(
+                        ScopedDuplicateGroup(
+                            key = hash,
+                            singleSizeBytes = list.first().first.length(),
+                            members = list.map { (f, side) -> toMember(f, side) },
+                            isNameSizeFastMatch = false,
+                            isOver4GbSample = isOver4G
+                        )
+                    )
+                }
+            }
+
+            val sortedGroups = resultGroups.sortedByDescending { it.reclaimableBytes }
+            val dupPaths = sortedGroups.flatMap { g -> g.members.map { it.filePath } }.toSet()
+            val onlyA = if (mode == DuplicateScopeMode.COMPARE_TWO_FOLDERS) {
+                itemsA.filter { it.first.absolutePath !in dupPaths }.take(200).map { toMember(it.first, "A") }
+            } else emptyList()
+            val onlyB = if (mode == DuplicateScopeMode.COMPARE_TWO_FOLDERS) {
+                itemsB.filter { it.first.absolutePath !in dupPaths }.take(200).map { toMember(it.first, "B") }
+            } else emptyList()
+            FolderDiffResult(sortedGroups, onlyA, onlyB)
+        }
     }
 }

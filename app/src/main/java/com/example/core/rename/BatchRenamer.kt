@@ -3,6 +3,7 @@ package com.example.core.rename
 import android.media.MediaMetadataRetriever
 import androidx.exifinterface.media.ExifInterface
 import com.example.core.backend.BackendRouter
+import com.example.core.backend.HashUtils
 import com.example.core.backend.IoDispatchers
 import com.example.core.backend.NaturalSort
 import com.example.core.database.AppDatabase
@@ -21,11 +22,15 @@ import java.util.concurrent.ConcurrentHashMap
 private data class MediaMetaCache(
     val exifDate: String = "",
     val exifModel: String = "",
+    val exifWidth: String = "",
+    val exifHeight: String = "",
     val exifTimestampMs: Long = 0L,
     val id3Artist: String = "",
     val id3Album: String = "",
     val id3Title: String = "",
-    val id3Track: String = ""
+    val id3Track: String = "",
+    val id3Year: String = "",
+    val md5Prefix: String = ""
 )
 
 class BatchRenamer(
@@ -34,6 +39,7 @@ class BatchRenamer(
 ) {
     private val illegalChars = Regex("""[/\\:*?"<>|]""")
     private val dateFmt = SimpleDateFormat("yyyyMMdd", Locale.US)
+    private val timeFmt = SimpleDateFormat("HHmmss", Locale.US)
     private val exifParseFmt = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)
     private val exifOutFmt = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US)
     private val metaCache = ConcurrentHashMap<String, MediaMetaCache>()
@@ -42,8 +48,8 @@ class BatchRenamer(
         metaCache.clear()
     }
 
-    suspend fun preloadMeta(nodes: List<FileNode>) = withContext(IoDispatchers.scan) {
-        nodes.forEach { readCachedMeta(it) }
+    suspend fun preloadMeta(nodes: List<FileNode>, needMd5: Boolean = false) = withContext(IoDispatchers.scan) {
+        nodes.forEach { readCachedMeta(it, needMd5) }
     }
 
     fun buildPreview(
@@ -53,16 +59,18 @@ class BatchRenamer(
         sortBy: RenameSortBy = RenameSortBy.ORIGINAL
     ): List<RenamePreviewItem> {
         val enabledRules = rules.filter { it.enabled }
+        val needsMd5 = enabledRules.any { it is RenameRule.TemplateVars && it.pattern.contains("{MD5:") }
         val needsMeta = sortBy == RenameSortBy.EXIF_DATE_TAKEN || enabledRules.any {
-            it is RenameRule.TemplateVars && (it.pattern.contains("{EXIF:") || it.pattern.contains("{ID3:"))
+            it is RenameRule.TemplateVars && (it.pattern.contains("{EXIF:") || it.pattern.contains("{ID3:") || it.pattern.contains("{MD5:"))
         }
 
         val orderedNodes = when (sortBy) {
             RenameSortBy.ORIGINAL -> nodes
             RenameSortBy.NATURAL_NAME -> nodes.sortedWith { a, b -> NaturalSort.compareNames(a.name, b.name) }
             RenameSortBy.MODIFIED_TIME -> nodes.sortedBy { it.modified }
+            RenameSortBy.SIZE -> nodes.sortedBy { it.size }
             RenameSortBy.EXIF_DATE_TAKEN -> nodes.sortedBy { n ->
-                val ts = if (needsMeta) readCachedMeta(n).exifTimestampMs else 0L
+                val ts = if (needsMeta) readCachedMeta(n, needsMd5).exifTimestampMs else 0L
                 if (ts > 0L) ts else n.modified
             }
         }
@@ -70,11 +78,16 @@ class BatchRenamer(
         val rawTargets = orderedNodes.mapIndexed { idx, node ->
             var nameNoExt = if (node.isDirectory) node.name else node.name.substringBeforeLast('.', node.name)
             var ext = if (node.isDirectory || !node.name.contains('.')) "" else ".${node.name.substringAfterLast('.')}"
-            val meta = if (needsMeta) readCachedMeta(node) else null
+            val meta = if (needsMeta) readCachedMeta(node, needsMd5) else null
 
             for (rule in enabledRules) {
                 when (rule) {
                     is RenameRule.FindReplace -> {
+                        // 1. Delete between delimiters
+                        if (rule.deleteBetweenStart.isNotEmpty() && rule.deleteBetweenEnd.isNotEmpty()) {
+                            nameNoExt = deleteBetween(nameNoExt, rule.deleteBetweenStart, rule.deleteBetweenEnd, rule.includeDelimiters)
+                        }
+                        // 2. Positional delete (left or right)
                         if (rule.deleteFromStartOffset != null && rule.deleteCount > 0 && nameNoExt.isNotEmpty()) {
                             if (rule.deleteFromEnd) {
                                 val end = (nameNoExt.length - rule.deleteFromStartOffset).coerceIn(0, nameNoExt.length)
@@ -86,64 +99,142 @@ class BatchRenamer(
                                 nameNoExt = nameNoExt.removeRange(start, end)
                             }
                         }
+                        // 3. Find & replace (literal / wildcard / regex, firstOnly / all)
                         if (rule.find.isNotEmpty()) {
                             val opts = if (rule.ignoreCase) setOf(RegexOption.IGNORE_CASE) else emptySet()
                             nameNoExt = when {
-                                rule.useRegex -> runCatching { nameNoExt.replace(Regex(rule.find, opts), rule.replace) }.getOrDefault(nameNoExt)
-                                rule.useWildcard -> {
-                                    val regexPattern = wildcardToRegex(rule.find)
-                                    runCatching { nameNoExt.replace(Regex(regexPattern, opts), rule.replace) }.getOrDefault(nameNoExt)
+                                rule.useRegex -> runCatching {
+                                    val r = Regex(rule.find, opts)
+                                    if (rule.firstOnly) r.replaceFirst(nameNoExt, rule.replace) else r.replace(nameNoExt, rule.replace)
+                                }.getOrDefault(nameNoExt)
+                                rule.useWildcard -> runCatching {
+                                    val r = Regex(wildcardToRegex(rule.find), opts)
+                                    if (rule.firstOnly) r.replaceFirst(nameNoExt, rule.replace) else r.replace(nameNoExt, rule.replace)
+                                }.getOrDefault(nameNoExt)
+                                else -> {
+                                    if (rule.firstOnly) {
+                                        val hit = nameNoExt.indexOf(rule.find, ignoreCase = rule.ignoreCase)
+                                        if (hit >= 0) nameNoExt.replaceRange(hit, hit + rule.find.length, rule.replace) else nameNoExt
+                                    } else {
+                                        nameNoExt.replace(rule.find, rule.replace, ignoreCase = rule.ignoreCase)
+                                    }
                                 }
-                                else -> nameNoExt.replace(rule.find, rule.replace, ignoreCase = rule.ignoreCase)
                             }
                         }
+                        // 4. Character set stripping
+                        if (rule.stripSpaces) nameNoExt = nameNoExt.filterNot { it.isWhitespace() }
+                        if (rule.stripDigits) nameNoExt = nameNoExt.filterNot { it.isDigit() }
+                        if (rule.stripLetters) nameNoExt = nameNoExt.filterNot { it in 'a'..'z' || it in 'A'..'Z' }
+                        if (rule.stripChars.isNotEmpty()) {
+                            val dropSet = rule.stripChars.toSet()
+                            nameNoExt = nameNoExt.filterNot { it in dropSet }
+                        }
                     }
+
                     is RenameRule.InsertAffix -> {
                         if (rule.insertOffset != null && rule.insertText.isNotEmpty()) {
-                            val pos = rule.insertOffset.coerceIn(0, nameNoExt.length)
+                            val pos = if (rule.insertFromEnd) {
+                                (nameNoExt.length - rule.insertOffset).coerceIn(0, nameNoExt.length)
+                            } else {
+                                rule.insertOffset.coerceIn(0, nameNoExt.length)
+                            }
                             nameNoExt = nameNoExt.substring(0, pos) + rule.insertText + nameNoExt.substring(pos)
+                        }
+                        if (rule.insertBeforeMatch.isNotEmpty() && rule.insertText.isNotEmpty()) {
+                            val hit = nameNoExt.indexOf(rule.insertBeforeMatch, ignoreCase = true)
+                            if (hit >= 0) {
+                                nameNoExt = nameNoExt.substring(0, hit) + rule.insertText + nameNoExt.substring(hit)
+                            }
+                        }
+                        if (rule.insertAfterMatch.isNotEmpty() && rule.insertText.isNotEmpty()) {
+                            val hit = nameNoExt.indexOf(rule.insertAfterMatch, ignoreCase = true)
+                            if (hit >= 0) {
+                                val after = hit + rule.insertAfterMatch.length
+                                nameNoExt = nameNoExt.substring(0, after) + rule.insertText + nameNoExt.substring(after)
+                            }
                         }
                         nameNoExt = rule.prefix + nameNoExt + rule.suffix
                     }
+
                     is RenameRule.SequenceNumber -> {
-                        val num = (rule.start + idx * rule.step).toString().padStart(rule.padding.coerceIn(1, 8), '0')
-                        nameNoExt = if (rule.atStart) "$num${rule.separator}$nameNoExt" else "$nameNoExt${rule.separator}$num"
+                        val rawNum = rule.start + idx * rule.step
+                        val formattedCore = when (rule.style) {
+                            SequenceStyle.DIGITS -> rawNum.toString().padStart(rule.padding.coerceIn(1, 10), '0')
+                            SequenceStyle.UPPER_ALPHA -> toExcelAlpha(rawNum).uppercase()
+                            SequenceStyle.LOWER_ALPHA -> toExcelAlpha(rawNum).lowercase()
+                            SequenceStyle.ROMAN -> toRoman(rawNum.coerceAtLeast(1))
+                        }
+                        val token = "${rule.numberPrefix}$formattedCore${rule.numberSuffix}"
+                        nameNoExt = when {
+                            rule.insertOffset != null -> {
+                                val pos = rule.insertOffset.coerceIn(0, nameNoExt.length)
+                                nameNoExt.substring(0, pos) + token + nameNoExt.substring(pos)
+                            }
+                            rule.atStart -> "$token${rule.separator}$nameNoExt"
+                            else -> "$nameNoExt${rule.separator}$token"
+                        }
                     }
+
                     is RenameRule.CaseAndExt -> {
-                        nameNoExt = when (rule.caseMode) {
-                            CaseMode.UNCHANGED -> nameNoExt
-                            CaseMode.LOWER -> nameNoExt.lowercase()
-                            CaseMode.UPPER -> nameNoExt.uppercase()
-                            CaseMode.TITLE -> nameNoExt.split(" ").joinToString(" ") { w ->
-                                w.lowercase().replaceFirstChar { it.titlecase(Locale.getDefault()) }
-                            }
+                        nameNoExt = applyWidthConvert(nameNoExt, rule.widthMode)
+                        if (rule.collapseSpaces) {
+                            nameNoExt = nameNoExt.replace(Regex("\\s+"), " ").trim()
                         }
+                        if (rule.normalizeSeparatorTo.isNotEmpty()) {
+                            nameNoExt = nameNoExt.replace(Regex("[\\s_\\-]+"), rule.normalizeSeparatorTo)
+                        }
+                        nameNoExt = applyCase(nameNoExt, rule.caseMode)
+
                         if (!node.isDirectory) {
-                            if (rule.removeExtension) ext = ""
-                            else if (!rule.newExtension.isNullOrBlank()) {
-                                val cleanExt = rule.newExtension.trim().trimStart('.')
-                                ext = if (cleanExt.isEmpty()) "" else ".$cleanExt"
+                            var extBody = ext.removePrefix(".")
+                            if (rule.removeExtension) {
+                                ext = ""
+                            } else {
+                                if (rule.extReplaceFind.isNotEmpty()) {
+                                    extBody = extBody.replace(rule.extReplaceFind, rule.extReplaceWith, ignoreCase = true)
+                                }
+                                if (!rule.newExtension.isNullOrBlank()) {
+                                    extBody = rule.newExtension.trim().trimStart('.')
+                                }
+                                if (!rule.addExtension.isNullOrBlank()) {
+                                    val append = rule.addExtension.trim().trimStart('.')
+                                    extBody = if (extBody.isEmpty()) append else "$extBody.$append"
+                                }
+                                extBody = applyCase(extBody, rule.extCaseMode)
+                                ext = if (extBody.isEmpty()) "" else ".$extBody"
                             }
                         }
                     }
+
                     is RenameRule.TemplateVars -> {
                         val parentName = node.parentPath.substringAfterLast('/', "")
                         val indexStr = (idx + 1).toString().padStart(3, '0')
-                        val dateStr = dateFmt.format(Date(node.modified.takeIf { it > 0 } ?: System.currentTimeMillis()))
+                        val ts = node.modified.takeIf { it > 0 } ?: System.currentTimeMillis()
+                        val d = Date(ts)
+                        val dateStr = dateFmt.format(d)
+                        val timeStr = timeFmt.format(d)
+                        val sizeStr = HashUtils.formatSize(node.size).replace(" ", "")
                         var out = rule.pattern
                             .replace("{CollectionName}", collectionName ?: parentName)
                             .replace("{ParentDir}", parentName)
                             .replace("{Index}", indexStr)
                             .replace("{Date}", dateStr)
+                            .replace("{Time}", timeStr)
+                            .replace("{Size}", sizeStr)
                             .replace("{Name}", nameNoExt)
+                            .replace("{Ext}", ext.removePrefix("."))
                         if (meta != null) {
                             out = out
                                 .replace("{EXIF:DateTaken}", meta.exifDate.ifBlank { dateStr })
                                 .replace("{EXIF:Model}", meta.exifModel)
+                                .replace("{EXIF:Width}", meta.exifWidth)
+                                .replace("{EXIF:Height}", meta.exifHeight)
                                 .replace("{ID3:Artist}", meta.id3Artist)
                                 .replace("{ID3:Album}", meta.id3Album)
                                 .replace("{ID3:Title}", meta.id3Title.ifBlank { nameNoExt })
                                 .replace("{ID3:Track}", meta.id3Track)
+                                .replace("{ID3:Year}", meta.id3Year)
+                                .replace("{MD5:8}", meta.md5Prefix)
                         }
                         nameNoExt = out
                     }
@@ -154,19 +245,29 @@ class BatchRenamer(
 
         val counts = rawTargets.groupingBy { it.lowercase() }.eachCount()
         val firstNode = orderedNodes.firstOrNull()
-        val existingSiblings = if (firstNode?.ref?.backendType == BackendType.LOCAL) {
-            firstNode.parentPath.let { p -> File(p).list()?.toSet() ?: emptySet() }
-        } else emptySet()
-        val originalNames = orderedNodes.map { it.name }.toSet()
+        val siblingsByParent = orderedNodes
+            .filter { it.ref.backendType == BackendType.LOCAL }
+            .map { it.parentPath }
+            .distinct()
+            .associateWith { p -> File(p).list()?.toSet() ?: emptySet() }
+        val originalNamesByParent = orderedNodes
+            .groupBy { it.parentPath }
+            .mapValues { (_, list) -> list.map { it.name }.toSet() }
 
         return orderedNodes.mapIndexed { idx, node ->
             val target = rawTargets[idx]
+            val existingSiblings = siblingsByParent[node.parentPath].orEmpty()
+            val originalNames = originalNamesByParent[node.parentPath].orEmpty()
+            val sameDirTargetCount = orderedNodes.indices.count { j ->
+                orderedNodes[j].parentPath == node.parentPath && rawTargets[j].equals(target, ignoreCase = true)
+            }
             val conflictReason = when {
                 target.isBlank() -> "文件名不能为空"
-                illegalChars.containsMatchIn(target) -> "包含非法字符"
+                illegalChars.containsMatchIn(target) -> "包含非法字符 (/\\:*?\"<>|)"
                 target.length > 240 -> "文件名过长"
-                (counts[target.lowercase()] ?: 0) > 1 -> "批量目标重名"
+                sameDirTargetCount > 1 -> "同目录目标重名"
                 target != node.name && target in existingSiblings && target !in originalNames -> "与目录已有文件重名"
+                firstNode == null -> null
                 else -> null
             }
             RenamePreviewItem(
@@ -182,19 +283,25 @@ class BatchRenamer(
         }
     }
 
-    private fun readCachedMeta(node: FileNode): MediaMetaCache {
+    private fun readCachedMeta(node: FileNode, needMd5: Boolean = false): MediaMetaCache {
         if (node.isDirectory || node.ref.backendType != BackendType.LOCAL) return MediaMetaCache()
-        return metaCache.getOrPut(node.ref.path) {
-            val file = File(node.ref.path)
-            if (!file.exists()) return@getOrPut MediaMetaCache()
-            var exifDate = ""
-            var exifModel = ""
-            var exifTs = 0L
-            var artist = ""
-            var album = ""
-            var title = ""
-            var track = ""
+        val cached = metaCache[node.ref.path]
+        if (cached != null && (!needMd5 || cached.md5Prefix.isNotEmpty())) return cached
+        val file = File(node.ref.path)
+        if (!file.exists()) return MediaMetaCache()
+        var exifDate = cached?.exifDate ?: ""
+        var exifModel = cached?.exifModel ?: ""
+        var exifWidth = cached?.exifWidth ?: ""
+        var exifHeight = cached?.exifHeight ?: ""
+        var exifTs = cached?.exifTimestampMs ?: 0L
+        var artist = cached?.id3Artist ?: ""
+        var album = cached?.id3Album ?: ""
+        var title = cached?.id3Title ?: ""
+        var track = cached?.id3Track ?: ""
+        var year = cached?.id3Year ?: ""
+        var md5 = cached?.md5Prefix ?: ""
 
+        if (cached == null) {
             if (MetadataSampler.isImage(file.name)) {
                 runCatching {
                     val exif = ExifInterface(file)
@@ -209,6 +316,8 @@ class BatchRenamer(
                     }
                     exifModel = exif.getAttribute(ExifInterface.TAG_MODEL)
                         ?.replace(illegalChars, "_")?.trim().orEmpty()
+                    exifWidth = exif.getAttribute(ExifInterface.TAG_IMAGE_WIDTH).orEmpty()
+                    exifHeight = exif.getAttribute(ExifInterface.TAG_IMAGE_LENGTH).orEmpty()
                 }
             } else if (MetadataSampler.isAudio(file.name)) {
                 val mmr = MediaMetadataRetriever()
@@ -220,19 +329,42 @@ class BatchRenamer(
                         ?.replace(illegalChars, "_")?.trim().orEmpty()
                     title = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
                         ?.replace(illegalChars, "_")?.trim().orEmpty()
+                    year = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR).orEmpty().trim()
                     val rawTrack = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER).orEmpty()
                     track = rawTrack.substringBefore('/').trim().toIntOrNull()?.toString()?.padStart(2, '0').orEmpty()
                 }
                 runCatching { mmr.release() }
             }
-            MediaMetaCache(exifDate, exifModel, exifTs, artist, album, title, track)
         }
+        if (needMd5 && md5.isEmpty() && file.length() <= 64L * 1024 * 1024) {
+            md5 = runCatching {
+                file.inputStream().buffered().use { HashUtils.streamDigest(it, "MD5").take(8) }
+            }.getOrDefault("")
+        }
+        val result = MediaMetaCache(exifDate, exifModel, exifWidth, exifHeight, exifTs, artist, album, title, track, year, md5)
+        metaCache[node.ref.path] = result
+        return result
     }
 
-    /**
-     * Executes atomic batch rename handling A->B / B->A cyclic renames via temporary filenames
-     * on LOCAL storage, or DocumentsContract.renameDocument on SAF, updating CollectionMember & FileIndex.
-     */
+    suspend fun applyBatchTimestamp(nodes: List<FileNode>, targetEpochMs: Long? = null, syncFromExif: Boolean = false): Result<Int> =
+        withContext(IoDispatchers.heavy) {
+            runCatching {
+                var updated = 0
+                for (n in nodes) {
+                    if (n.ref.backendType != BackendType.LOCAL) continue
+                    val f = File(n.ref.path)
+                    if (!f.exists()) continue
+                    val ts = if (syncFromExif) {
+                        readCachedMeta(n, needMd5 = false).exifTimestampMs.takeIf { it > 0L } ?: continue
+                    } else {
+                        targetEpochMs ?: continue
+                    }
+                    if (f.setLastModified(ts)) updated++
+                }
+                updated
+            }
+        }
+
     suspend fun execute(preview: List<RenamePreviewItem>): Result<RenameBatch> = withContext(IoDispatchers.heavy) {
         runCatching {
             val valid = preview.filter { it.originalName != it.targetName }
@@ -278,7 +410,7 @@ class BatchRenamer(
                 }
             }
 
-            // SAF rename fallback
+            // SAF rename
             if (safItems.isNotEmpty()) {
                 val saf = router?.safBackend ?: throw IllegalStateException("SAF 后端不可用")
                 for (item in safItems) {
@@ -330,6 +462,87 @@ class BatchRenamer(
         }
     }
 
+    private fun deleteBetween(input: String, startDelim: String, endDelim: String, includeDelims: Boolean): String {
+        val sb = StringBuilder()
+        var idx = 0
+        while (idx < input.length) {
+            val s = input.indexOf(startDelim, idx)
+            if (s < 0) {
+                sb.append(input.substring(idx))
+                break
+            }
+            val e = input.indexOf(endDelim, s + startDelim.length)
+            if (e < 0) {
+                sb.append(input.substring(idx))
+                break
+            }
+            if (includeDelims) {
+                sb.append(input.substring(idx, s))
+            } else {
+                sb.append(input.substring(idx, s + startDelim.length))
+                sb.append(endDelim)
+            }
+            idx = e + endDelim.length
+        }
+        return sb.toString()
+    }
+
+    private fun applyCase(text: String, mode: CaseMode): String = when (mode) {
+        CaseMode.UNCHANGED -> text
+        CaseMode.LOWER -> text.lowercase()
+        CaseMode.UPPER -> text.uppercase()
+        CaseMode.TITLE -> text.split(" ").joinToString(" ") { w ->
+            w.lowercase().replaceFirstChar { it.titlecase(Locale.getDefault()) }
+        }
+        CaseMode.SENTENCE -> text.lowercase().replaceFirstChar { it.titlecase(Locale.getDefault()) }
+    }
+
+    private fun applyWidthConvert(text: String, mode: WidthConvertMode): String = when (mode) {
+        WidthConvertMode.UNCHANGED -> text
+        WidthConvertMode.TO_HALF -> buildString(text.length) {
+            for (c in text) {
+                when {
+                    c == '\u3000' -> append(' ')
+                    c in '\uFF01'..'\uFF5E' -> append((c.code - 0xFEE0).toChar())
+                    else -> append(c)
+                }
+            }
+        }
+        WidthConvertMode.TO_FULL -> buildString(text.length) {
+            for (c in text) {
+                when {
+                    c == ' ' -> append('\u3000')
+                    c in '!'..'~' -> append((c.code + 0xFEE0).toChar())
+                    else -> append(c)
+                }
+            }
+        }
+    }
+
+    private fun toExcelAlpha(n: Int): String {
+        var num = n.coerceAtLeast(1)
+        val sb = StringBuilder()
+        while (num > 0) {
+            num--
+            sb.append(('A'.code + (num % 26)).toChar())
+            num /= 26
+        }
+        return sb.reverse().toString()
+    }
+
+    private fun toRoman(n: Int): String {
+        val pairs = listOf(1000 to "M", 900 to "CM", 500 to "D", 400 to "CD", 100 to "C", 90 to "XC", 50 to "L", 40 to "XL", 10 to "X", 9 to "IX", 5 to "V", 4 to "IV", 1 to "I")
+        var num = n.coerceIn(1, 3999)
+        val sb = StringBuilder()
+        for ((v, s) in pairs) {
+            while (num >= v) {
+                sb.append(s)
+                num -= v
+            }
+        }
+        return sb.toString()
+    }
+
     private fun wildcardToRegex(pattern: String): String {
         val sb = StringBuilder()
         for (ch in pattern) {
@@ -358,16 +571,27 @@ class BatchRenamer(
                             put("useRegex", r.useRegex)
                             put("useWildcard", r.useWildcard)
                             put("ignoreCase", r.ignoreCase)
+                            put("firstOnly", r.firstOnly)
                             r.deleteFromStartOffset?.let { put("delOffset", it) }
                             put("delCount", r.deleteCount)
                             put("delFromEnd", r.deleteFromEnd)
+                            put("delBetweenStart", r.deleteBetweenStart)
+                            put("delBetweenEnd", r.deleteBetweenEnd)
+                            put("includeDelims", r.includeDelimiters)
+                            put("stripSpaces", r.stripSpaces)
+                            put("stripDigits", r.stripDigits)
+                            put("stripLetters", r.stripLetters)
+                            put("stripChars", r.stripChars)
                         }
                         is RenameRule.InsertAffix -> {
                             put("kind", "InsertAffix")
                             put("prefix", r.prefix)
                             put("suffix", r.suffix)
                             r.insertOffset?.let { put("insOffset", it) }
+                            put("insFromEnd", r.insertFromEnd)
                             put("insText", r.insertText)
+                            put("insBeforeMatch", r.insertBeforeMatch)
+                            put("insAfterMatch", r.insertAfterMatch)
                         }
                         is RenameRule.SequenceNumber -> {
                             put("kind", "SequenceNumber")
@@ -375,14 +599,25 @@ class BatchRenamer(
                             put("step", r.step)
                             put("padding", r.padding)
                             put("atStart", r.atStart)
+                            r.insertOffset?.let { put("insOffset", it) }
                             put("separator", r.separator)
+                            put("numPrefix", r.numberPrefix)
+                            put("numSuffix", r.numberSuffix)
+                            put("style", r.style.name)
                             put("sortBy", r.sortBy.name)
                         }
                         is RenameRule.CaseAndExt -> {
                             put("kind", "CaseAndExt")
                             put("caseMode", r.caseMode.name)
+                            put("widthMode", r.widthMode.name)
+                            put("collapseSpaces", r.collapseSpaces)
+                            put("normSep", r.normalizeSeparatorTo)
                             r.newExtension?.let { put("newExt", it) }
+                            r.addExtension?.let { put("addExt", it) }
                             put("removeExt", r.removeExtension)
+                            put("extCaseMode", r.extCaseMode.name)
+                            put("extFind", r.extReplaceFind)
+                            put("extWith", r.extReplaceWith)
                         }
                         is RenameRule.TemplateVars -> {
                             put("kind", "TemplateVars")
@@ -411,9 +646,17 @@ class BatchRenamer(
                             useRegex = o.optBoolean("useRegex", false),
                             useWildcard = o.optBoolean("useWildcard", false),
                             ignoreCase = o.optBoolean("ignoreCase", true),
+                            firstOnly = o.optBoolean("firstOnly", false),
                             deleteFromStartOffset = if (o.has("delOffset")) o.getInt("delOffset") else null,
                             deleteCount = o.optInt("delCount", 0),
-                            deleteFromEnd = o.optBoolean("delFromEnd", false)
+                            deleteFromEnd = o.optBoolean("delFromEnd", false),
+                            deleteBetweenStart = o.optString("delBetweenStart", ""),
+                            deleteBetweenEnd = o.optString("delBetweenEnd", ""),
+                            includeDelimiters = o.optBoolean("includeDelims", true),
+                            stripSpaces = o.optBoolean("stripSpaces", false),
+                            stripDigits = o.optBoolean("stripDigits", false),
+                            stripLetters = o.optBoolean("stripLetters", false),
+                            stripChars = o.optString("stripChars", "")
                         )
                         "InsertAffix" -> RenameRule.InsertAffix(
                             id = id,
@@ -421,7 +664,10 @@ class BatchRenamer(
                             prefix = o.optString("prefix", ""),
                             suffix = o.optString("suffix", ""),
                             insertOffset = if (o.has("insOffset")) o.getInt("insOffset") else null,
-                            insertText = o.optString("insText", "")
+                            insertFromEnd = o.optBoolean("insFromEnd", false),
+                            insertText = o.optString("insText", ""),
+                            insertBeforeMatch = o.optString("insBeforeMatch", ""),
+                            insertAfterMatch = o.optString("insAfterMatch", "")
                         )
                         "SequenceNumber" -> RenameRule.SequenceNumber(
                             id = id,
@@ -430,15 +676,26 @@ class BatchRenamer(
                             step = o.optInt("step", 1),
                             padding = o.optInt("padding", 3),
                             atStart = o.optBoolean("atStart", true),
+                            insertOffset = if (o.has("insOffset")) o.getInt("insOffset") else null,
                             separator = o.optString("separator", "_"),
+                            numberPrefix = o.optString("numPrefix", ""),
+                            numberSuffix = o.optString("numSuffix", ""),
+                            style = runCatching { SequenceStyle.valueOf(o.optString("style", "DIGITS")) }.getOrDefault(SequenceStyle.DIGITS),
                             sortBy = runCatching { RenameSortBy.valueOf(o.optString("sortBy", "NATURAL_NAME")) }.getOrDefault(RenameSortBy.NATURAL_NAME)
                         )
                         "CaseAndExt" -> RenameRule.CaseAndExt(
                             id = id,
                             enabled = enabled,
                             caseMode = runCatching { CaseMode.valueOf(o.optString("caseMode", "UNCHANGED")) }.getOrDefault(CaseMode.UNCHANGED),
+                            widthMode = runCatching { WidthConvertMode.valueOf(o.optString("widthMode", "UNCHANGED")) }.getOrDefault(WidthConvertMode.UNCHANGED),
+                            collapseSpaces = o.optBoolean("collapseSpaces", false),
+                            normalizeSeparatorTo = o.optString("normSep", ""),
                             newExtension = if (o.has("newExt")) o.getString("newExt") else null,
-                            removeExtension = o.optBoolean("removeExt", false)
+                            addExtension = if (o.has("addExt")) o.getString("addExt") else null,
+                            removeExtension = o.optBoolean("removeExt", false),
+                            extCaseMode = runCatching { CaseMode.valueOf(o.optString("extCaseMode", "UNCHANGED")) }.getOrDefault(CaseMode.UNCHANGED),
+                            extReplaceFind = o.optString("extFind", ""),
+                            extReplaceWith = o.optString("extWith", "")
                         )
                         "TemplateVars" -> RenameRule.TemplateVars(
                             id = id,

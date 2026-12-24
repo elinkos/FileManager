@@ -95,7 +95,7 @@ fun BatchRenameDialog(
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
-                    Text("批量更名 · 菲菲规则管道 (${nodes.size} 项)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    Text("批量更名 (${nodes.size} 项)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     TextButton(onClick = { showSavePreset = true }) { Text("存为预设") }
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "关闭") }
                 }

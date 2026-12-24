@@ -170,10 +170,12 @@ class LocalFileBackend : FileBackend {
         fun guessMime(name: String): String {
             val ext = name.substringAfterLast('.', "").lowercase()
             if (ext.isEmpty()) return "application/octet-stream"
+            if (ext == "apk") return "application/vnd.android.package-archive"
             return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
                 ?: when (ext) {
+                    "apks", "xapk", "aab" -> "application/vnd.android.package-archive"
                     "cbz", "cbr", "7z", "rar", "tar", "gz" -> "application/zip"
-                    "md", "kt", "kts", "json", "xml", "yaml", "yml", "log", "csv" -> "text/plain"
+                    "md", "kt", "kts", "json", "xml", "yaml", "yml", "log", "csv", "gd", "tscn", "tres", "toml" -> "text/plain"
                     "flac", "ape", "opus" -> "audio/$ext"
                     "mkv" -> "video/x-matroska"
                     else -> "application/octet-stream"

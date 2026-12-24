@@ -203,5 +203,28 @@ class CoreEngineTests {
         assertEquals(CollectionStatus.CONFIRMED, res.status)
         assertTrue(res.extraTags.contains("Godot"))
     }
+
+    @Test
+    fun collectionResolver_recognizesMultiModuleUmbrellaProject() = runTest {
+        val resolver = CollectionResolver(MetadataSampler(), ArchiveManager())
+        val root = tmp.newFolder("SuperApp")
+        val fe = File(root, "前端").apply { mkdirs() }
+        val be = File(root, "后端").apply { mkdirs() }
+        val ops = File(root, "运营").apply { mkdirs() }
+        val readme = File(root, "README.md").apply { writeText("# SuperApp") }
+
+        val res = resolver.evaluateFolder(
+            dir = root,
+            directFiles = listOf(readme),
+            directSubdirs = listOf(fe, be, ops),
+            memories = emptyList(),
+            confirmThreshold = 0.80f,
+            pendingThreshold = 0.55f
+        )
+        assertNotNull(res)
+        assertEquals(CollectionType.PROJECT, res!!.type)
+        assertEquals(CollectionStatus.CONFIRMED, res.status)
+        assertTrue(res.extraTags.contains("多模块项目"))
+    }
 }
 

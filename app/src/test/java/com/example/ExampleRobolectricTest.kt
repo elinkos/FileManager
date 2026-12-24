@@ -472,4 +472,63 @@ class ExampleRobolectricTest {
         assertFalse(File(entry.trashPath).exists())
         assertTrue(db.trashDao().getAllSync().isEmpty())
     }
+
+    @Test
+    fun batchRenamer_supportsDelimitersWidthConvertRomanAndTimestamp() = runTest {
+        val dir = tmp.newFolder("adv_rename")
+        val f1 = File(dir, "[RAW]　Test　One.JPG").apply { writeText("11") }
+        val f2 = File(dir, "[RAW]　Test　Two.JPG").apply { writeText("22") }
+        val nodes = listOf(f1, f2).map { f ->
+            FileNode(
+                ref = FileRef(BackendType.LOCAL, f.absolutePath),
+                parentPath = dir.absolutePath,
+                name = f.name,
+                isDirectory = false,
+                size = f.length(),
+                modified = f.lastModified(),
+                mimeType = "image/jpeg"
+            )
+        }
+        val rules = listOf(
+            RenameRule.FindReplace(id = "d1", deleteBetweenStart = "[", deleteBetweenEnd = "]", includeDelimiters = true),
+            RenameRule.CaseAndExt(id = "c1", caseMode = CaseMode.LOWER, widthMode = WidthConvertMode.TO_HALF, collapseSpaces = true, extCaseMode = CaseMode.LOWER),
+            RenameRule.SequenceNumber(id = "s1", start = 1, step = 1, style = SequenceStyle.ROMAN, atStart = true, separator = "-")
+        )
+        val renamer = BatchRenamer(db, router)
+        val preview = renamer.buildPreview(nodes, rules, sortBy = RenameSortBy.NATURAL_NAME)
+        assertFalse(preview.any { it.hasConflict })
+        assertEquals("I-test one.jpg", preview[0].targetName)
+        assertEquals("II-test two.jpg", preview[1].targetName)
+
+        val fixedTs = 1700000000000L
+        val updated = renamer.applyBatchTimestamp(nodes, targetEpochMs = fixedTs, syncFromExif = false).getOrThrow()
+        assertEquals(2, updated)
+    }
+
+    @Test
+    fun storageAuditService_comparesTwoFoldersForDuplicatesAndDiff() = runTest {
+        val a = tmp.newFolder("dir_a")
+        val b = tmp.newFolder("dir_b")
+        File(a, "shared.bin").apply { writeText("same-content-12345") }
+        File(b, "shared_copy.bin").apply { writeText("same-content-12345") }
+        File(a, "only_a.bin").apply { writeText("unique-a-content") }
+        File(b, "only_b.bin").apply { writeText("unique-b-content") }
+
+        val audit = com.example.core.audit.StorageAuditService(db)
+        val diff = audit.findDuplicatesInScope(
+            mode = com.example.core.audit.DuplicateScopeMode.COMPARE_TWO_FOLDERS,
+            folderA = a.absolutePath,
+            folderB = b.absolutePath,
+            recursive = true,
+            minSizeBytes = 0L,
+            category = null,
+            matchByNameAndSizeOnly = false
+        ).getOrThrow()
+        assertEquals(1, diff.duplicateGroups.size)
+        assertEquals(2, diff.duplicateGroups.first().members.size)
+        assertEquals(1, diff.onlyInA.size)
+        assertEquals("only_a.bin", diff.onlyInA.first().fileName)
+        assertEquals(1, diff.onlyInB.size)
+        assertEquals("only_b.bin", diff.onlyInB.first().fileName)
+    }
 }

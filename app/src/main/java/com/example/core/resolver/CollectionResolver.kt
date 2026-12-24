@@ -38,9 +38,23 @@ class CollectionResolver(
     private val coverNames = setOf("cover.jpg", "cover.png", "cover.webp", "folder.jpg", "folder.png", "poster.jpg", "comicinfo.xml")
     private val projectHints = setOf(
         "readme.md", "readme.txt", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
-        "package.json", "pom.xml", "requirements.txt", "pyproject.toml", "setup.py", "cargo.toml", "go.mod",
+        "package.json", "pnpm-workspace.yaml", "lerna.json", "docker-compose.yml", "docker-compose.yaml",
+        "pom.xml", "requirements.txt", "pyproject.toml", "setup.py", "cargo.toml", "go.mod", "go.work",
         "cmakelists.txt", "makefile", "pubspec.yaml", "composer.json", "gemfile", ".git", ".gitignore",
         "project.godot", "export_presets.cfg", ".godot", "projectsettings", "src", "scenes", "scripts", "assets"
+    )
+    private val moduleDirNames = setOf(
+        "frontend", "front-end", "web", "ui", "client", "app", "mobile", "android", "ios", "desktop",
+        "backend", "back-end", "server", "api", "service", "services", "gateway", "worker",
+        "ops", "devops", "deploy", "deployment", "infra", "docker", "k8s", "helm", "ci", "terraform", "scripts",
+        "docs", "doc", "design", "assets", "resources", "resource", "data", "shared", "common", "core",
+        "packages", "modules", "libs", "test", "tests", "e2e", "scenes", "addons", "prefabs", "materials",
+        "前端", "后端", "服务端", "客户端", "移动端", "运维", "部署", "运营", "产品", "设计", "文档", "测试", "公共", "资源", "脚本", "数据"
+    )
+    private val umbrellaRootMarkers = setOf(
+        ".git", "readme.md", "readme.txt", "docker-compose.yml", "docker-compose.yaml", "makefile",
+        "settings.gradle", "settings.gradle.kts", "pnpm-workspace.yaml", "lerna.json", "go.work",
+        "project.godot", "cargo.toml"
     )
 
     suspend fun evaluateFolder(
@@ -49,7 +63,8 @@ class CollectionResolver(
         directSubdirs: List<File>,
         memories: List<CorrectionMemoryEntity>,
         confirmThreshold: Float,
-        pendingThreshold: Float
+        pendingThreshold: Float,
+        childCollections: List<ResolvedCandidate> = emptyList()
     ): ResolvedCandidate? {
         if (directFiles.isEmpty() && directSubdirs.isEmpty()) return null
         if (dir.name.startsWith(".")) return null
@@ -137,6 +152,18 @@ class CollectionResolver(
         // R008 / R009: Course / Project (Godot, Unity, Unreal, Code, Design/3D)
         val allNamesLower = (directFiles.map { it.name.lowercase() } + directSubdirs.map { it.name.lowercase() }).toSet()
         val hasProjectHints = allNamesLower.any { it in projectHints }
+        val hasUmbrellaMarker = allNamesLower.any { it in umbrellaRootMarkers }
+        val matchedModuleDirs = directSubdirs.filter { d ->
+            val lower = d.name.lowercase()
+            lower in moduleDirNames || moduleDirNames.any { kw -> kw.length >= 2 && (lower.startsWith("${kw}_") || lower.startsWith("${kw}-") || lower.endsWith("_$kw") || lower.endsWith("-$kw")) }
+        }
+        val childProjectCollections = childCollections.filter {
+            it.type == CollectionType.PROJECT || it.type == CollectionType.COURSE
+        }
+        val isMultiModuleUmbrella = matchedModuleDirs.size >= 2 ||
+            (childProjectCollections.size >= 2 && (hasUmbrellaMarker || matchedModuleDirs.isNotEmpty())) ||
+            (childProjectCollections.isNotEmpty() && matchedModuleDirs.isNotEmpty() && hasUmbrellaMarker)
+
         val hasGodotRoot = "project.godot" in allNamesLower || ".godot" in allNamesLower || godotFiles.size >= 2
         val hasUnityRoot = ("assets" in allNamesLower && "projectsettings" in allNamesLower) || unityFiles.size >= 2
         val hasUnrealRoot = unrealFiles.isNotEmpty()
@@ -165,6 +192,12 @@ class CollectionResolver(
             hasUnrealRoot -> {
                 extraProjectTags += "Unreal"
                 addEv(CollectionType.PROJECT, "R008E", "检测到 Unreal 工程或资产 (.uproject/.uasset)", 0.85f)
+            }
+            isMultiModuleUmbrella -> {
+                extraProjectTags += "多模块项目"
+                val modNames = (matchedModuleDirs.map { it.name } + childProjectCollections.map { it.name }).distinct().take(5).joinToString("、")
+                val totalMods = (matchedModuleDirs.map { it.absolutePath } + childProjectCollections.map { it.sourcePath }).distinct().size
+                addEv(CollectionType.PROJECT, "R008M", "多模块项目容器：聚合 $modNames 等 $totalMods 个子模块", if (hasUmbrellaMarker || matchedModuleDirs.size >= 3) 0.90f else 0.82f)
             }
             design3dFiles.size >= 2 -> {
                 extraProjectTags += "设计/3D"

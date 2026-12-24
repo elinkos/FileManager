@@ -48,6 +48,7 @@ object Routes {
     const val TRANSFER = "transfer"
     const val SEARCH = "search"
     const val SETTINGS = "settings"
+    const val BATCH_RENAME = "batch_rename"
 }
 
 class MainActivity : ComponentActivity() {
@@ -270,6 +271,10 @@ private fun FolioVaultRoot(
                         onOpenSearch = { navController.navigate(Routes.SEARCH) },
                         onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                         onOpenTasks = { navController.navigate(Routes.SETTINGS) },
+                        onOpenBatchRename = { nodes, colName ->
+                            vm.prepareBatchRename(nodes, colName)
+                            navController.navigate(Routes.BATCH_RENAME)
+                        },
                         onJumpToFolder = { ref ->
                             vm.navigateTo(ref, inSecondary = false)
                             navController.navigate(Routes.FILES) { launchSingleTop = true }
@@ -284,6 +289,13 @@ private fun FolioVaultRoot(
                         vm = vm,
                         onPickFileResult = if (vm.isPickerMode) onPickResult else null,
                         onOpenSafTreePicker = { safTreeLauncher.launch(null) },
+                        onOpenBatchRename = { nodes ->
+                            vm.prepareBatchRename(nodes, null)
+                            navController.navigate(Routes.BATCH_RENAME)
+                        },
+                        onJumpToAuditDuplicates = {
+                            navController.navigate(Routes.AUDIT) { launchSingleTop = true }
+                        },
                         onJumpToTransfer = {
                             navController.navigate(Routes.TRANSFER) { launchSingleTop = true }
                         }
@@ -295,7 +307,16 @@ private fun FolioVaultRoot(
                         onJumpToFolder = { path ->
                             vm.navigateTo(FileRef(BackendType.LOCAL, path), inSecondary = false)
                             navController.navigate(Routes.FILES) { launchSingleTop = true }
+                        },
+                        onJumpToProjectCollections = {
+                            navController.navigate(Routes.COLLECTIONS) { launchSingleTop = true }
                         }
+                    )
+                }
+                composable(Routes.BATCH_RENAME) {
+                    BatchRenameScreen(
+                        vm = vm,
+                        onBack = { navController.popBackStack() }
                     )
                 }
                 composable(Routes.TRANSFER) {
@@ -375,12 +396,14 @@ private fun FolioVaultRoot(
             state = modal,
             savedPasswords = archivePasswords,
             onDismiss = vm::closePreview,
-            onOpenExternal = vm::openExternal,
+            onOpenExternal = { node -> vm.openExternal(node, ctx) },
             onOpenFolder = { path ->
                 vm.navigateTo(FileRef(BackendType.LOCAL, path), inSecondary = false)
                 navController.navigate(Routes.FILES) { launchSingleTop = true }
             },
             onComputeHashes = vm::computeNodeHashes,
+            onComputeFolderSize = vm::computeFolderSizeForModal,
+            onToggleNomedia = vm::toggleNomedia,
             onSaveText = vm::saveSmallTextFile,
             onReloadArchiveCharset = vm::reloadArchiveCharset,
             onExtractArchiveSmart = vm::extractArchiveSmart,

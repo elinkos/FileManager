@@ -165,7 +165,8 @@ enum class RenameSortBy(val displayName: String) {
     ORIGINAL("保持原序"),
     NATURAL_NAME("自然名称"),
     MODIFIED_TIME("修改时间"),
-    EXIF_DATE_TAKEN("EXIF 拍摄时间")
+    EXIF_DATE_TAKEN("EXIF 拍摄时间"),
+    SIZE("文件大小")
 }
 
 enum class ChatMessageKind(val displayName: String) {
@@ -187,7 +188,6 @@ enum class FileCategory(val displayName: String) {
     AUDIO("音频"),
     DOCS("文档"),
     ARCHIVES("压缩包"),
-    PROJECTS("工程/代码"),
     APKS("安装包")
 }
 

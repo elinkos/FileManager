@@ -49,6 +49,7 @@ fun CollectionsScreen(
     onOpenSearch: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenTasks: () -> Unit,
+    onOpenBatchRename: (List<FileNode>, String?) -> Unit = { _, _ -> },
     onJumpToFolder: (FileRef) -> Unit,
     onJumpToTransfer: () -> Unit
 ) {
@@ -81,9 +82,14 @@ fun CollectionsScreen(
         else allCollectionTags.filter { it.tagId == filterTagId }.map { it.collectionId }.toSet()
     }
 
-    val filteredCollections = remember(collections, filterType, onlyLocked, tagColIds) {
+    val visibleCollectionIds = remember(collections) { collections.map { it.id }.toSet() }
+    val filteredCollections = remember(collections, filterType, onlyLocked, tagColIds, visibleCollectionIds) {
         collections.filter { col ->
-            (filterType == null || col.type == filterType) &&
+            val hideUnderUmbrella = col.parentCollectionId != null &&
+                col.parentCollectionId in visibleCollectionIds &&
+                filterType == null && filterTagId == null && !onlyLocked
+            !hideUnderUmbrella &&
+                (filterType == null || col.type == filterType) &&
                 (!onlyLocked || col.status == CollectionStatus.LOCKED) &&
                 (tagColIds == null || col.id in tagColIds)
         }
@@ -346,7 +352,8 @@ fun CollectionsScreen(
                     )
                 }
                 if (nodes.isNotEmpty()) {
-                    renameCollectionMembers = col to nodes
+                    vm.selectCollection(null)
+                    onOpenBatchRename(nodes, col.name)
                 } else {
                     vm.emitMessage("仅物理文件夹合集支持成员批量更名")
                 }
@@ -577,7 +584,9 @@ private fun CollectionDetailDialog(
     onDeleteCollection: () -> Unit
 ) {
     var newTagName by remember { mutableStateOf("") }
-    var newTagDim by remember { mutableStateOf(TagDimension.THEME) }
+    val existingTagNames = remember(tags) { tags.map { it.name }.toSet() }
+    val statusPresets = listOf("未读", "进行中", "已完成", "搁置")
+    val quickPresets = listOf("收藏", "常用", "重要", "待整理")
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -619,24 +628,40 @@ private fun CollectionDetailDialog(
                 }
                 item(key = "tags_editor") {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("标签标记（方便按进度或用途筛选，点选即可添加/移除）", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (tags.isNotEmpty()) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 items(tags, key = { it.id }) { tag ->
                                     InputChip(
                                         selected = true,
                                         onClick = { onRemoveTag(tag.id) },
-                                        label = { Text("${tag.dimension.displayName}: ${tag.name}") },
+                                        label = { Text(tag.name) },
                                         trailingIcon = { Icon(Icons.Default.Close, contentDescription = "移除标签", modifier = Modifier.size(14.dp)) }
                                     )
                                 }
                             }
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            items(listOf(TagDimension.THEME, TagDimension.STATUS, TagDimension.CUSTOM), key = { it.name }) { dim ->
+                            items(statusPresets, key = { "st_$it" }) { label ->
+                                val active = label in existingTagNames
                                 FilterChip(
-                                    selected = newTagDim == dim,
-                                    onClick = { newTagDim = dim },
-                                    label = { Text(dim.displayName) }
+                                    selected = active,
+                                    onClick = {
+                                        val hit = tags.firstOrNull { it.name == label }
+                                        if (hit != null) onRemoveTag(hit.id) else onAddTag(label, TagDimension.STATUS)
+                                    },
+                                    label = { Text(label) }
+                                )
+                            }
+                            items(quickPresets, key = { "qk_$it" }) { label ->
+                                val active = label in existingTagNames
+                                FilterChip(
+                                    selected = active,
+                                    onClick = {
+                                        val hit = tags.firstOrNull { it.name == label }
+                                        if (hit != null) onRemoveTag(hit.id) else onAddTag(label, TagDimension.THEME)
+                                    },
+                                    label = { Text(label) }
                                 )
                             }
                         }
@@ -644,14 +669,14 @@ private fun CollectionDetailDialog(
                             OutlinedTextField(
                                 value = newTagName,
                                 onValueChange = { newTagName = it },
-                                placeholder = { Text("添加标签 (如 未读/已完成)") },
+                                placeholder = { Text("自定义标签（如：毕业设计 / 必看）") },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
                             Button(onClick = {
-                                onAddTag(newTagName, newTagDim)
+                                onAddTag(newTagName, TagDimension.CUSTOM)
                                 newTagName = ""
-                            }) { Text("加标签") }
+                            }) { Text("添加") }
                         }
                     }
                 }

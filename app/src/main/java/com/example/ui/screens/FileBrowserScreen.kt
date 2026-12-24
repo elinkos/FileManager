@@ -12,7 +12,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,6 +56,8 @@ fun FileBrowserScreen(
     vm: MainViewModel,
     onPickFileResult: ((FileNode) -> Unit)? = null,
     onOpenSafTreePicker: () -> Unit,
+    onOpenBatchRename: (List<FileNode>) -> Unit = {},
+    onJumpToAuditDuplicates: () -> Unit = {},
     onJumpToTransfer: () -> Unit = {}
 ) {
     val tabs by vm.tabs.collectAsState()
@@ -123,16 +127,30 @@ fun FileBrowserScreen(
                                     vm.selectTab(idx)
                                     scope.launch { pagerState.animateScrollToPage(idx) }
                                 },
-                                label = { Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                trailingIcon = if (tabs.size > 1) {
+                                label = {
+                                    Text(
+                                        t.title,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(end = if (isSelected && tabs.size > 1) 4.dp else 0.dp)
+                                    )
+                                },
+                                // Only show close (×) on the ACTIVE tab so tapping other tabs NEVER accidentally closes them
+                                trailingIcon = if (isSelected && tabs.size > 1) {
                                     {
-                                        Icon(
-                                            Icons.Default.Close,
-                                            contentDescription = "关闭标签",
+                                        Box(
+                                            contentAlignment = Alignment.Center,
                                             modifier = Modifier
-                                                .size(16.dp)
+                                                .size(26.dp)
+                                                .clip(RoundedCornerShape(13.dp))
                                                 .clickable { vm.closeTab(idx) }
-                                        )
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Close,
+                                                contentDescription = "关闭当前标签",
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
                                     }
                                 } else null
                             )
@@ -144,23 +162,18 @@ fun FileBrowserScreen(
                         }
                     }
 
-                    // Prominent Batch Rename (FFRename) button
+                    // Standalone Batch Rename button (no third-party brand mention)
                     IconButton(
                         onClick = {
                             val targets = if (selectedNodes.isNotEmpty()) selectedNodes
                             else currentTab?.let { tabEntries[it.id].orEmpty() }.orEmpty()
-                            if (targets.isEmpty()) {
-                                vm.emitMessage("当前目录暂无可更名项")
-                            } else {
-                                renameTargetNodes = targets
-                                showRenameDialog = true
-                            }
+                            onOpenBatchRename(targets)
                         },
                         modifier = Modifier.testTag("toolbar_batch_rename_button")
                     ) {
                         Icon(
                             Icons.Default.DriveFileRenameOutline,
-                            contentDescription = "批量更名（菲菲更名）",
+                            contentDescription = "批量更名",
                             tint = MaterialTheme.colorScheme.primary
                         )
                     }
@@ -194,18 +207,19 @@ fun FileBrowserScreen(
                         }
                         DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
                             DropdownMenuItem(
-                                text = { Text("批量更名 (菲菲更名管道)") },
+                                text = { Text("批量更名（独立工具页）") },
                                 leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
                                 onClick = {
                                     showMoreMenu = false
                                     val targets = if (selectedNodes.isNotEmpty()) selectedNodes
                                     else currentTab?.let { tabEntries[it.id].orEmpty() }.orEmpty()
-                                    if (targets.isEmpty()) vm.emitMessage("当前目录暂无可更名项")
-                                    else {
-                                        renameTargetNodes = targets
-                                        showRenameDialog = true
-                                    }
+                                    onOpenBatchRename(targets)
                                 }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("查找相同文件 / 对比目录") },
+                                leadingIcon = { Icon(Icons.Default.FileCopy, contentDescription = null) },
+                                onClick = { showMoreMenu = false; onJumpToAuditDuplicates() }
                             )
                             DropdownMenuItem(
                                 text = { Text("新建文件夹") },
@@ -357,8 +371,8 @@ fun FileBrowserScreen(
                     item { TextButton(onClick = { vm.copyToClipboard(selectedNodes, true) }) { Text("剪切") } }
                     item {
                         TextButton(onClick = {
-                            renameTargetNodes = selectedNodes
-                            showRenameDialog = true
+                            onOpenBatchRename(selectedNodes)
+                            vm.clearSelection()
                         }) { Text("批量更名") }
                     }
                     item { TextButton(onClick = { showCompressDialog = true }) { Text("打包压缩") } }
@@ -409,9 +423,11 @@ fun FileBrowserScreen(
                         onRequestFolderSize = { vm.computeFolderSizeOnDemand(it) },
                         onRequestMarkCollection = { showMarkCollectionNode = it },
                         onRequestNomedia = { vm.toggleNomedia(it.ref) },
-                        onRequestDetails = { vm.computeNodeHashes(it) },
+                        onRequestDetails = { vm.openNodeDetails(it) },
                         onNavigateToPath = { path -> vm.navigateTo(FileRef(BackendType.LOCAL, path), false) },
                         onCopyPath = { vm.emitMessage("已复制路径") },
+                        getScrollPos = { vm.getScrollPosition(tab.id, tab.currentRef.path) },
+                        saveScrollPos = { i, o -> vm.saveScrollPosition(tab.id, tab.currentRef.path, i, o) },
                         onLoadThumbnail = vm::loadThumbnail
                     )
                 }
@@ -443,9 +459,11 @@ fun FileBrowserScreen(
                             onRequestFolderSize = { vm.computeFolderSizeOnDemand(it) },
                             onRequestMarkCollection = { showMarkCollectionNode = it },
                             onRequestNomedia = { vm.toggleNomedia(it.ref) },
-                            onRequestDetails = { vm.computeNodeHashes(it) },
+                            onRequestDetails = { vm.openNodeDetails(it) },
                             onNavigateToPath = { path -> vm.navigateTo(FileRef(BackendType.LOCAL, path), false) },
                             onCopyPath = { vm.emitMessage("已复制路径") },
+                            getScrollPos = { vm.getScrollPosition(primaryTab.id, primaryTab.currentRef.path) },
+                            saveScrollPos = { i, o -> vm.saveScrollPosition(primaryTab.id, primaryTab.currentRef.path, i, o) },
                             onLoadThumbnail = vm::loadThumbnail,
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
@@ -465,9 +483,11 @@ fun FileBrowserScreen(
                             onRequestFolderSize = {},
                             onRequestMarkCollection = { showMarkCollectionNode = it },
                             onRequestNomedia = { vm.toggleNomedia(it.ref) },
-                            onRequestDetails = { vm.computeNodeHashes(it) },
+                            onRequestDetails = { vm.openNodeDetails(it) },
                             onNavigateToPath = { path -> vm.navigateTo(FileRef(BackendType.LOCAL, path), true) },
                             onCopyPath = { vm.emitMessage("已复制路径") },
+                            getScrollPos = { vm.getScrollPosition("__secondary__", secondaryTab.currentRef.path) },
+                            saveScrollPos = { i, o -> vm.saveScrollPosition("__secondary__", secondaryTab.currentRef.path, i, o) },
                             onLoadThumbnail = vm::loadThumbnail,
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
@@ -489,9 +509,11 @@ fun FileBrowserScreen(
                             onRequestFolderSize = { vm.computeFolderSizeOnDemand(it) },
                             onRequestMarkCollection = { showMarkCollectionNode = it },
                             onRequestNomedia = { vm.toggleNomedia(it.ref) },
-                            onRequestDetails = { vm.computeNodeHashes(it) },
+                            onRequestDetails = { vm.openNodeDetails(it) },
                             onNavigateToPath = { path -> vm.navigateTo(FileRef(BackendType.LOCAL, path), false) },
                             onCopyPath = { vm.emitMessage("已复制路径") },
+                            getScrollPos = { vm.getScrollPosition(primaryTab.id, primaryTab.currentRef.path) },
+                            saveScrollPos = { i, o -> vm.saveScrollPosition(primaryTab.id, primaryTab.currentRef.path, i, o) },
                             onLoadThumbnail = vm::loadThumbnail,
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         )
@@ -511,9 +533,11 @@ fun FileBrowserScreen(
                             onRequestFolderSize = {},
                             onRequestMarkCollection = { showMarkCollectionNode = it },
                             onRequestNomedia = { vm.toggleNomedia(it.ref) },
-                            onRequestDetails = { vm.computeNodeHashes(it) },
+                            onRequestDetails = { vm.openNodeDetails(it) },
                             onNavigateToPath = { path -> vm.navigateTo(FileRef(BackendType.LOCAL, path), true) },
                             onCopyPath = { vm.emitMessage("已复制路径") },
+                            getScrollPos = { vm.getScrollPosition("__secondary__", secondaryTab.currentRef.path) },
+                            saveScrollPos = { i, o -> vm.saveScrollPosition("__secondary__", secondaryTab.currentRef.path, i, o) },
                             onLoadThumbnail = vm::loadThumbnail,
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         )
@@ -736,10 +760,45 @@ private fun PaneContent(
     onRequestDetails: (FileNode) -> Unit,
     onNavigateToPath: (String) -> Unit,
     onCopyPath: (String) -> Unit,
+    getScrollPos: () -> Pair<Int, Int>,
+    saveScrollPos: (Int, Int) -> Unit,
     onLoadThumbnail: suspend (FileNode) -> File?,
     modifier: Modifier = Modifier
 ) {
     val border = if (isActivePane) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null
+    val initialScroll = remember(tabState.id, tabState.currentRef.path) { getScrollPos() }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialScroll.first,
+        initialFirstVisibleItemScrollOffset = initialScroll.second
+    )
+    val gridState = rememberLazyGridState(
+        initialFirstVisibleItemIndex = initialScroll.first,
+        initialFirstVisibleItemScrollOffset = initialScroll.second
+    )
+
+    LaunchedEffect(tabState.id, tabState.currentRef.path, tabState.viewMode) {
+        val (savedIdx, savedOff) = getScrollPos()
+        if (tabState.viewMode == BrowserViewMode.GRID) {
+            if (gridState.firstVisibleItemIndex != savedIdx || gridState.firstVisibleItemScrollOffset != savedOff) {
+                gridState.scrollToItem(savedIdx.coerceAtLeast(0), savedOff.coerceAtLeast(0))
+            }
+        } else {
+            if (listState.firstVisibleItemIndex != savedIdx || listState.firstVisibleItemScrollOffset != savedOff) {
+                listState.scrollToItem(savedIdx.coerceAtLeast(0), savedOff.coerceAtLeast(0))
+            }
+        }
+    }
+
+    LaunchedEffect(tabState.id, tabState.currentRef.path, tabState.viewMode) {
+        if (tabState.viewMode == BrowserViewMode.GRID) {
+            androidx.compose.runtime.snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
+                .collect { (i, o) -> saveScrollPos(i, o) }
+        } else {
+            androidx.compose.runtime.snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+                .collect { (i, o) -> saveScrollPos(i, o) }
+        }
+    }
+
     Surface(
         border = border,
         shape = RoundedCornerShape(8.dp),
@@ -748,39 +807,29 @@ private fun PaneContent(
             .clickable { onFocusPane() }
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Breadcrumb Path Header (scrollable, clickable segments + copy full path)
+            // Breadcrumb Path Header (works for both Local & SAF with full-path copy/edit dialog)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onNavigateUp, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onNavigateUp, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回上级目录", modifier = Modifier.size(18.dp))
                 }
-                if (tabState.currentRef.backendType == BackendType.LOCAL) {
-                    ScrollableBreadcrumbBar(
-                        path = tabState.currentRef.path,
-                        onNavigateToPath = onNavigateToPath,
-                        onCopyPath = onCopyPath,
-                        modifier = Modifier.weight(1f)
-                    )
-                } else {
-                    Text(
-                        text = PathFormatter.middleEllipsis(tabState.currentRef.path, 38),
-                        fontFamily = MonoFontFamily,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                ScrollableBreadcrumbBar(
+                    path = tabState.currentRef.path,
+                    onNavigateToPath = onNavigateToPath,
+                    onCopyPath = onCopyPath,
+                    modifier = Modifier.weight(1f)
+                )
                 Spacer(Modifier.width(4.dp))
                 Text(
                     text = "${entries.size} 项",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(end = 6.dp)
                 )
             }
 
@@ -790,6 +839,7 @@ private fun PaneContent(
                 }
             } else if (tabState.viewMode == BrowserViewMode.GRID) {
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Adaptive(112.dp),
                     contentPadding = PaddingValues(10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -807,7 +857,7 @@ private fun PaneContent(
                     }
                 }
             } else {
-                LazyColumn(modifier = Modifier.weight(1f)) {
+                LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
                     items(entries, key = { it.ref.path }) { node ->
                         ListNodeRow(
                             node = node,
@@ -969,7 +1019,7 @@ private fun ListNodeRow(
                     )
                 }
                 DropdownMenuItem(
-                    text = { Text("详情与哈希校验") },
+                    text = { Text(if (node.isDirectory) "文件夹详情" else "详情与哈希校验") },
                     onClick = { menuOpen = false; onRequestDetails() }
                 )
             }

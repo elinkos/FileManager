@@ -1,10 +1,15 @@
 package com.example.ui
 
+import android.app.Activity
 import android.app.Application
+import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,6 +17,9 @@ import com.example.AppContainer
 import com.example.FolioVaultApp
 import com.example.core.archive.ArchivePasswordRequiredException
 import com.example.core.audit.CleanupCandidate
+import com.example.core.audit.DuplicateScopeMode
+import com.example.core.audit.FolderDiffResult
+import com.example.core.audit.ScopedDuplicateMember
 import com.example.core.backend.HashUtils
 import com.example.core.backend.IoDispatchers
 import com.example.core.backend.LocalFileBackend
@@ -48,7 +56,8 @@ sealed interface PreviewModalState {
     data class DetailsAndHash(
         val node: FileNode,
         val hashes: Triple<String, String, String>? = null,
-        val computingHash: Boolean = false
+        val computingHash: Boolean = false,
+        val folderSizeBytes: Long? = null
     ) : PreviewModalState
 }
 
@@ -192,21 +201,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedFileCategory = MutableStateFlow(FileCategory.IMAGES)
     val selectedFileCategory: StateFlow<FileCategory> = _selectedFileCategory.asStateFlow()
 
+    private val _categorySortField = MutableStateFlow(SortField.MODIFIED)
+    val categorySortField: StateFlow<SortField> = _categorySortField.asStateFlow()
+
     private val _categorySummaries = MutableStateFlow<List<CategorySummary>>(emptyList())
     val categorySummaries: StateFlow<List<CategorySummary>> = _categorySummaries.asStateFlow()
 
-    val categoryFiles: StateFlow<List<FileIndexEntity>> = combine(_selectedFileCategory, prefs) { cat, p ->
-        cat to p.showHiddenFiles
-    }.flatMapLatest { (cat, showHidden) ->
+    val categoryFiles: StateFlow<List<FileIndexEntity>> = combine(_selectedFileCategory, prefs, _categorySortField) { cat, p, sort ->
+        Triple(cat, p.showHiddenFiles, sort)
+    }.flatMapLatest { (cat, showHidden, sort) ->
         flow {
             val exts = MetadataSampler.extensionsForCategory(cat)
-            emit(
-                withContext(IoDispatchers.scan) {
-                    db.fileIndexDao().getFilesByExtensions(exts, showHidden, limit = 300)
+            val rows = withContext(IoDispatchers.scan) {
+                val raw = db.fileIndexDao().getFilesByExtensions(exts, showHidden, limit = 300)
+                when (sort) {
+                    SortField.SIZE -> raw.sortedByDescending { it.size }
+                    SortField.NAME -> raw.sortedWith { a, b -> NaturalSort.compareNames(a.name, b.name) }
+                    else -> raw.sortedByDescending { it.modified }
                 }
-            )
+            }
+            emit(rows)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _scopedDiffResult = MutableStateFlow<FolderDiffResult?>(null)
+    val scopedDiffResult: StateFlow<FolderDiffResult?> = _scopedDiffResult.asStateFlow()
+
+    private val _scopedSearching = MutableStateFlow(false)
+    val scopedSearching: StateFlow<Boolean> = _scopedSearching.asStateFlow()
+
+    private val _batchRenameNodes = MutableStateFlow<List<FileNode>>(emptyList())
+    val batchRenameNodes: StateFlow<List<FileNode>> = _batchRenameNodes.asStateFlow()
+
+    private val _batchRenameCollectionName = MutableStateFlow<String?>(null)
+    val batchRenameCollectionName: StateFlow<String?> = _batchRenameCollectionName.asStateFlow()
+
+    private val _renameHistory = MutableStateFlow<List<RenameBatch>>(emptyList())
+    val renameHistory: StateFlow<List<RenameBatch>> = _renameHistory.asStateFlow()
+
+    private val scrollPositions = mutableMapOf<String, Pair<Int, Int>>()
+
+    fun saveScrollPosition(tabId: String, path: String, index: Int, offset: Int) {
+        scrollPositions["$tabId::$path"] = index to offset
+    }
+
+    fun getScrollPosition(tabId: String, path: String): Pair<Int, Int> {
+        return scrollPositions["$tabId::$path"] ?: (0 to 0)
+    }
 
     val reverseShareState: StateFlow<ReverseShareState> = localSendManager.reverseShare
 
@@ -1009,8 +1050,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun openNodeDetails(node: FileNode) {
+        val currentTab = _tabs.value.getOrNull(_activeTabIndex.value)
+        val cachedSize = currentTab?.calculatedFolderSizes?.get(node.ref.path)
+        _previewModal.value = PreviewModalState.DetailsAndHash(
+            node = node,
+            hashes = null,
+            computingHash = false,
+            folderSizeBytes = cachedSize
+        )
+    }
+
+    fun computeFolderSizeForModal(node: FileNode) {
+        if (!node.isDirectory) return
+        _previewModal.value = PreviewModalState.DetailsAndHash(node, null, computingHash = true, folderSizeBytes = null)
+        viewModelScope.launch {
+            val size = router.backendFor(node.ref.backendType).computeFolderSize(node.ref, prefs.value.showHiddenFiles)
+            val tab = _tabs.value.getOrNull(_activeTabIndex.value)
+            if (tab != null) {
+                _tabs.update { list ->
+                    list.map { t ->
+                        if (t.id == tab.id) t.copy(calculatedFolderSizes = t.calculatedFolderSizes + (node.ref.path to size))
+                        else t
+                    }
+                }
+            }
+            _previewModal.value = PreviewModalState.DetailsAndHash(node, null, computingHash = false, folderSizeBytes = size)
+        }
+    }
+
     fun computeNodeHashes(node: FileNode) {
-        if (node.isDirectory || node.ref.backendType != BackendType.LOCAL) return
+        if (node.isDirectory) {
+            openNodeDetails(node)
+            return
+        }
+        if (node.ref.backendType != BackendType.LOCAL) {
+            openNodeDetails(node)
+            return
+        }
         _previewModal.value = PreviewModalState.DetailsAndHash(node, null, computingHash = true)
         viewModelScope.launch(IoDispatchers.heavy) {
             val hashes = HashUtils.fileHashes(File(node.ref.path))
@@ -1022,24 +1099,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _previewModal.value = null
     }
 
-    fun openExternal(node: FileNode) {
-        val ctx = getApplication<FolioVaultApp>()
+    fun openExternal(node: FileNode, hostContext: Context? = null) {
+        val appCtx = getApplication<FolioVaultApp>()
+        val launchCtx = hostContext ?: appCtx
+        val isApk = node.name.lowercase().endsWith(".apk")
+
+        if (isApk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (!appCtx.packageManager.canRequestPackageInstalls()) {
+                emitMessage("请先允许本应用「安装未知应用」权限")
+                runCatching {
+                    val permIntent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${appCtx.packageName}")
+                    ).apply {
+                        if (launchCtx !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    launchCtx.startActivity(permIntent)
+                }
+                return
+            }
+        }
+
         runCatching {
             val uri = if (node.ref.uri != null) {
                 Uri.parse(node.ref.uri)
             } else {
                 androidx.core.content.FileProvider.getUriForFile(
-                    ctx,
-                    "${ctx.packageName}.fileprovider",
+                    appCtx,
+                    "${appCtx.packageName}.fileprovider",
                     File(node.ref.path)
                 )
             }
+            val mime = if (isApk) "application/vnd.android.package-archive" else node.mimeType
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, node.mimeType)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                setDataAndType(uri, mime)
+                clipData = ClipData.newRawUri(node.name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (launchCtx !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            ctx.startActivity(intent)
-        }.onFailure { emitMessage("没有可打开此类型文件的系统应用") }
+            launchCtx.startActivity(intent)
+        }.onFailure {
+            emitMessage(if (isApk) "无法调起系统安装器: ${it.message}" else "没有可打开此类型文件的系统应用")
+        }
     }
 
     // --- Scanning & Collection Actions ---
@@ -1226,6 +1327,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _selectedFileCategory.value = category
     }
 
+    fun setCategorySortField(field: SortField) {
+        _categorySortField.value = field
+    }
+
+    fun runScopedDuplicateSearch(
+        mode: DuplicateScopeMode,
+        folderA: String,
+        folderB: String,
+        recursive: Boolean,
+        minSizeBytes: Long,
+        category: FileCategory?,
+        matchByNameAndSizeOnly: Boolean
+    ) {
+        _scopedSearching.value = true
+        viewModelScope.launch {
+            auditService.findDuplicatesInScope(
+                mode = mode,
+                folderA = folderA,
+                folderB = folderB,
+                recursive = recursive,
+                minSizeBytes = minSizeBytes,
+                category = category,
+                matchByNameAndSizeOnly = matchByNameAndSizeOnly
+            ).onSuccess { res ->
+                _scopedDiffResult.value = res
+                emitMessage("查找完成：发现 ${res.duplicateGroups.size} 组相同文件")
+            }.onFailure {
+                emitMessage("查找失败: ${it.message}")
+            }
+            _scopedSearching.value = false
+        }
+    }
+
+    fun deleteScopedDuplicateMembers(members: List<ScopedDuplicateMember>) {
+        if (members.isEmpty()) return
+        taskQueue.launchTask(TaskType.FILE_OP, "清理相同文件") { update ->
+            members.forEachIndexed { idx, m ->
+                update("移入回收站: ${m.fileName}", idx, members.size)
+                val f = File(m.filePath)
+                if (f.exists()) {
+                    trashManager.moveToTrash(
+                        FileNode(
+                            ref = FileRef(BackendType.LOCAL, f.absolutePath),
+                            parentPath = f.parentFile?.absolutePath ?: "",
+                            name = f.name,
+                            isDirectory = false,
+                            size = f.length(),
+                            modified = f.lastModified(),
+                            mimeType = LocalFileBackend.guessMime(f.name)
+                        ),
+                        m.collectionId
+                    )
+                }
+            }
+            emitMessage("已将 ${members.size} 个文件移入回收站")
+            refreshAllTabs()
+        }
+    }
+
     fun refreshCategorySummaries() {
         viewModelScope.launch(IoDispatchers.scan) {
             val showHidden = prefs.value.showHiddenFiles
@@ -1386,10 +1546,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Batch Renamer & Presets ---
+    // --- Standalone Batch Renamer & Presets ---
 
-    suspend fun preloadBatchRenameMeta(nodes: List<FileNode>) {
-        batchRenamer.preloadMeta(nodes)
+    fun prepareBatchRename(nodes: List<FileNode>, collectionName: String? = null) {
+        _batchRenameNodes.value = nodes
+        _batchRenameCollectionName.value = collectionName
+    }
+
+    fun loadFolderIntoBatchRename(
+        path: String,
+        recursive: Boolean,
+        includeFolders: Boolean,
+        extFilter: String
+    ) {
+        val dir = File(path.trim())
+        if (!dir.exists() || !dir.isDirectory) {
+            emitMessage("目录不存在: $path")
+            return
+        }
+        val allowed = extFilter.split(',', ' ', ';')
+            .map { it.trim().trimStart('.').lowercase() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        viewModelScope.launch(IoDispatchers.scan) {
+            val files = if (recursive) {
+                dir.walkTopDown()
+                    .onEnter { it.name != ".mng_trash" && it.name != ".mng_trash_fallback" }
+                    .filter { it != dir }
+                    .filter { includeFolders || it.isFile }
+                    .filter { it.isDirectory || allowed.isEmpty() || it.extension.lowercase() in allowed }
+                    .take(500)
+                    .toList()
+            } else {
+                dir.listFiles().orEmpty()
+                    .filter { includeFolders || it.isFile }
+                    .filter { it.isDirectory || allowed.isEmpty() || it.extension.lowercase() in allowed }
+                    .sortedWith { a, b -> NaturalSort.compareNames(a.name, b.name) }
+            }
+            _batchRenameNodes.value = files.map { f ->
+                FileNode(
+                    ref = FileRef(BackendType.LOCAL, f.absolutePath),
+                    parentPath = f.parentFile?.absolutePath ?: dir.absolutePath,
+                    name = f.name,
+                    isDirectory = f.isDirectory,
+                    size = if (f.isDirectory) 0L else f.length(),
+                    modified = f.lastModified(),
+                    mimeType = if (f.isDirectory) "vnd.android.document/directory" else LocalFileBackend.guessMime(f.name)
+                )
+            }
+            _batchRenameCollectionName.value = null
+            emitMessage("已载入 ${files.size} 项到批量更名")
+        }
+    }
+
+    suspend fun preloadBatchRenameMeta(nodes: List<FileNode>, needMd5: Boolean = false) {
+        batchRenamer.preloadMeta(nodes, needMd5)
     }
 
     fun previewBatchRename(
@@ -1406,21 +1617,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             update("正在执行原子重命名...", 0, preview.size)
             val batch = batchRenamer.execute(preview).getOrThrow()
             _lastRenameBatch.value = batch
+            _renameHistory.update { listOf(batch) + it.take(19) }
+            // Update active workspace node paths so preview stays fresh after rename
+            val mappingByOrig = batch.mappings.associateBy { it.originalPath }
+            _batchRenameNodes.update { list ->
+                list.map { n ->
+                    val hit = mappingByOrig[n.ref.path]
+                    if (hit != null) {
+                        val newName = hit.newPath.substringAfterLast('/')
+                        n.copy(ref = n.ref.copy(path = hit.newPath, uri = hit.newUri ?: n.ref.uri), name = newName)
+                    } else n
+                }
+            }
             refreshAllTabs()
-            emitMessage("已完成 ${batch.mappings.size} 项更名（支持一键撤销）")
+            emitMessage("已完成 ${batch.mappings.size} 项更名（支持多步撤销）")
         }
     }
 
     fun undoLastRename() {
-        val batch = _lastRenameBatch.value ?: return
+        val batch = _renameHistory.value.firstOrNull() ?: _lastRenameBatch.value ?: return
         viewModelScope.launch {
             batchRenamer.undo(batch)
                 .onSuccess {
-                    _lastRenameBatch.value = null
+                    _renameHistory.update { it.drop(1) }
+                    _lastRenameBatch.value = _renameHistory.value.firstOrNull()
                     refreshAllTabs()
                     emitMessage("已撤销上次批量更名")
                 }
                 .onFailure { emitMessage("撤销失败: ${it.message}") }
+        }
+    }
+
+    fun applyBatchTimestamp(nodes: List<FileNode>, dateTimeText: String?, syncFromExif: Boolean) {
+        viewModelScope.launch {
+            val epochMs = if (!syncFromExif && !dateTimeText.isNullOrBlank()) {
+                runCatching {
+                    java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).parse(dateTimeText.trim())?.time
+                }.getOrNull()
+            } else null
+            if (!syncFromExif && epochMs == null) {
+                emitMessage("时间格式错误，请使用 yyyy-MM-dd HH:mm")
+                return@launch
+            }
+            batchRenamer.applyBatchTimestamp(nodes, epochMs, syncFromExif)
+                .onSuccess { count ->
+                    refreshAllTabs()
+                    emitMessage("已更新 $count 项文件的修改时间")
+                }
+                .onFailure { emitMessage("修改时间失败: ${it.message}") }
+        }
+    }
+
+    fun exportRenamePreviewLog(preview: List<RenamePreviewItem>) {
+        viewModelScope.launch(IoDispatchers.heavy) {
+            runCatching {
+                val app = getApplication<FolioVaultApp>()
+                val outDir = File(app.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS) ?: app.filesDir, "RenameLogs").apply { mkdirs() }
+                val out = File(outDir, "rename_log_${System.currentTimeMillis()}.txt")
+                val lines = preview.joinToString("\n") { "${it.originalName}  -->  ${it.targetName}" }
+                out.writeText(lines, Charsets.UTF_8)
+                out
+            }.onSuccess { emitMessage("已导出映射日志: ${it.name}") }
+                .onFailure { emitMessage("导出失败: ${it.message}") }
         }
     }
 

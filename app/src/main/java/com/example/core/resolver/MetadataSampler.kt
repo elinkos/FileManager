@@ -111,7 +111,6 @@ class MetadataSampler {
             com.example.core.model.FileCategory.AUDIO -> audioExts.toList()
             com.example.core.model.FileCategory.DOCS -> docExts.toList()
             com.example.core.model.FileCategory.ARCHIVES -> archiveExts.toList()
-            com.example.core.model.FileCategory.PROJECTS -> projectExts.toList()
             com.example.core.model.FileCategory.APKS -> apkExts.toList()
         }
     }

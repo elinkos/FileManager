@@ -61,6 +61,8 @@ class ScannerEngine(
                     }
                 }
 
+                // Bottom-up cache so parent directories can recognize multi-module umbrella projects
+                val resolvedByPath = mutableMapOf<String, Pair<Long, ResolvedCandidate>>()
                 // Process deepest directories first (Bottom-Up)
                 val bottomUpDirs = visitedDirs.sortedByDescending { it.absolutePath.count { ch -> ch == '/' } }
 
@@ -109,6 +111,10 @@ class ScannerEngine(
                         continue
                     }
 
+                    // Gather already-resolved direct child collections for multi-module umbrella detection
+                    val childEntries = directSubdirs.mapNotNull { resolvedByPath[it.absolutePath] }
+                    val childCandidates = childEntries.map { it.second }
+
                     // Evaluate folder as candidate collection
                     val candidate = resolver.evaluateFolder(
                         dir = dir,
@@ -116,12 +122,26 @@ class ScannerEngine(
                         directSubdirs = directDirs,
                         memories = memories,
                         confirmThreshold = prefs.confirmThreshold,
-                        pendingThreshold = prefs.pendingThreshold
+                        pendingThreshold = prefs.pendingThreshold,
+                        childCollections = childCandidates
                     )
 
                     if (candidate != null) {
                         val savedId = persistCandidate(candidate, existing)
                         syncFolderMembers(savedId, candidate.name, directFiles)
+                        resolvedByPath[dir.absolutePath] = savedId to candidate
+                        // Link direct child collections under this umbrella project (prevent 3 unrelated top-level cards)
+                        if (candidate.type == CollectionType.PROJECT && childEntries.isNotEmpty()) {
+                            for ((childId, _) in childEntries) {
+                                val childCol = db.collectionDao().getById(childId) ?: continue
+                                if (childCol.parentCollectionId != savedId && childCol.status != CollectionStatus.LOCKED) {
+                                    db.collectionDao().upsert(childCol.copy(parentCollectionId = savedId, updatedAt = System.currentTimeMillis()))
+                                }
+                            }
+                            val aggMemberCount = candidate.memberCount + childEntries.sumOf { it.second.memberCount }
+                            val aggTotalSize = candidate.totalSize + childEntries.sumOf { it.second.totalSize }
+                            db.collectionDao().updateCounts(savedId, aggMemberCount, aggTotalSize)
+                        }
                         if (candidate.status == CollectionStatus.CONFIRMED) confirmedCount++ else pendingCount++
                     }
 

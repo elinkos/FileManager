@@ -132,6 +132,11 @@ fun SearchScreen(
                                     Spacer(Modifier.width(8.dp))
                                     Text(HashUtils.formatSize(f.size), fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall)
                                 }
+                                Text(
+                                    "${HashUtils.formatSize(f.size)} · ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(f.modified))}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                                 ClickablePathRow(
                                     path = f.path,
                                     isDirectory = f.isDirectory,

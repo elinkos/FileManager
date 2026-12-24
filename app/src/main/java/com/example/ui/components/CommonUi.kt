@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.*
@@ -168,12 +169,12 @@ fun ScrollableBreadcrumbBar(
         }
         IconButton(
             onClick = { showFullDialog = true },
-            modifier = Modifier.size(28.dp)
+            modifier = Modifier.size(36.dp)
         ) {
             Icon(
-                Icons.Default.UnfoldMore,
-                contentDescription = "查看或复制完整路径",
-                modifier = Modifier.size(16.dp),
+                Icons.Default.EditLocationAlt,
+                contentDescription = "查看、复制或输入跳转路径",
+                modifier = Modifier.size(18.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -181,22 +182,50 @@ fun ScrollableBreadcrumbBar(
 
     if (showFullDialog) {
         val clipboardMgr = LocalClipboardManager.current
+        var pathInput by remember(path) { mutableStateOf(path) }
         AlertDialog(
             onDismissRequest = { showFullDialog = false },
-            title = { Text("完整路径") },
+            title = { Text("完整路径与跳转") },
             text = {
-                Text(
-                    text = path,
-                    fontFamily = MonoFontFamily,
-                    style = MaterialTheme.typography.bodySmall
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = path,
+                                fontFamily = MonoFontFamily,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = pathInput,
+                        onValueChange = { pathInput = it },
+                        label = { Text("编辑路径后可直接跳转") },
+                        singleLine = false,
+                        maxLines = 4,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
-                Button(onClick = {
-                    clipboardMgr.setText(AnnotatedString(path))
-                    onCopyPath(path)
-                    showFullDialog = false
-                }) { Text("复制路径") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        clipboardMgr.setText(AnnotatedString(path))
+                        onCopyPath(path)
+                        showFullDialog = false
+                    }) { Text("复制") }
+                    Button(onClick = {
+                        val target = pathInput.trim()
+                        if (target.isNotEmpty()) onNavigateToPath(target)
+                        showFullDialog = false
+                    }) { Text("跳转") }
+                }
             },
             dismissButton = {
                 TextButton(onClick = { showFullDialog = false }) { Text("关闭") }
@@ -213,44 +242,83 @@ fun ClickablePathRow(
     onOpenPath: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val clipboardMgr = LocalClipboardManager.current
     var expanded by remember(path) { mutableStateOf(false) }
     val display = remember(path, expanded) {
-        if (expanded) PathFormatter.displayPath(path) else PathFormatter.middleEllipsis(path, 42)
+        if (expanded) path else PathFormatter.middleEllipsis(path, 40)
     }
     val jumpPath = remember(path, isDirectory) { PathFormatter.targetFolderForJump(path, isDirectory) }
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .clickable { onOpenPath(jumpPath) }
-            .padding(vertical = 2.dp, horizontal = 2.dp)
-    ) {
-        Icon(
-            Icons.Default.SubdirectoryArrowRight,
-            contentDescription = "进入目录",
-            modifier = Modifier.size(14.dp),
-            tint = MaterialTheme.colorScheme.primary
-        )
-        Spacer(Modifier.width(4.dp))
-        Text(
-            text = if (prefixLabel != null) "$prefixLabel$display" else display,
-            fontFamily = MonoFontFamily,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-            maxLines = if (expanded) 4 else 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
-        )
-        Spacer(Modifier.width(4.dp))
-        Icon(
-            if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-            contentDescription = "展开完整路径",
-            modifier = Modifier
-                .size(16.dp)
-                .clickable { expanded = !expanded },
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { onOpenPath(jumpPath) }
+                    .padding(vertical = 4.dp, horizontal = 2.dp)
+            ) {
+                Icon(
+                    Icons.Default.SubdirectoryArrowRight,
+                    contentDescription = "进入目录",
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = if (prefixLabel != null) "$prefixLabel$display" else display,
+                    fontFamily = MonoFontFamily,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+            }
+            IconButton(
+                onClick = { expanded = !expanded },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    if (expanded) Icons.Default.ExpandLess else Icons.Default.UnfoldMore,
+                    contentDescription = if (expanded) "收起路径" else "展开完整路径",
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        if (expanded) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+            ) {
+                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SelectionContainer {
+                        Text(
+                            text = path,
+                            fontFamily = MonoFontFamily,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = Int.MAX_VALUE
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = { clipboardMgr.setText(AnnotatedString(path)) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) { Text("复制完整路径") }
+                        TextButton(
+                            onClick = { onOpenPath(jumpPath) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) { Text("进入所在目录") }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -352,6 +420,8 @@ fun FilePreviewModal(
     onOpenExternal: (FileNode) -> Unit,
     onOpenFolder: (String) -> Unit = {},
     onComputeHashes: (FileNode) -> Unit,
+    onComputeFolderSize: (FileNode) -> Unit = {},
+    onToggleNomedia: (FileRef) -> Unit = {},
     onSaveText: (FileNode, String, String) -> Unit,
     onReloadArchiveCharset: (FileNode, String) -> Unit,
     onExtractArchiveSmart: (FileNode, String, String?, Boolean, Boolean, Boolean, String?) -> Unit,
@@ -390,7 +460,9 @@ fun FilePreviewModal(
                     onDismiss = onDismiss,
                     onOpenExternal = onOpenExternal,
                     onOpenFolder = onOpenFolder,
-                    onComputeHashes = onComputeHashes
+                    onComputeHashes = onComputeHashes,
+                    onComputeFolderSize = onComputeFolderSize,
+                    onToggleNomedia = onToggleNomedia
                 )
             }
         }
@@ -749,13 +821,20 @@ private fun DetailsAndHashContent(
     onDismiss: () -> Unit,
     onOpenExternal: (FileNode) -> Unit,
     onOpenFolder: (String) -> Unit,
-    onComputeHashes: (FileNode) -> Unit
+    onComputeHashes: (FileNode) -> Unit,
+    onComputeFolderSize: (FileNode) -> Unit,
+    onToggleNomedia: (FileRef) -> Unit
 ) {
     val node = state.node
+    val isApk = !node.isDirectory && node.name.lowercase().endsWith(".apk")
     val df = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }
     Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Text("文件详情与哈希校验", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            Text(
+                if (node.isDirectory) "文件夹详情" else "文件详情与哈希校验",
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.weight(1f)
+            )
             IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "关闭") }
         }
         Card(modifier = Modifier.fillMaxWidth()) {
@@ -771,8 +850,17 @@ private fun DetailsAndHashContent(
                     }
                 )
                 Text("后端: ${node.ref.backendType.displayName}  ·  隐藏: ${if (node.isHidden) "是" else "否"}", style = MaterialTheme.typography.bodySmall)
-                Text("大小: ${HashUtils.formatSize(node.size)} (${node.size} B)", style = MaterialTheme.typography.bodySmall)
-                Text("MIME: ${node.mimeType}", style = MaterialTheme.typography.bodySmall)
+                if (node.isDirectory) {
+                    val shownSize = state.folderSizeBytes?.let { HashUtils.formatSize(it) } ?: "未计算（点击下方按钮统计）"
+                    Text("直接子项: ${node.childCount ?: "未知"} 项  ·  总大小: $shownSize", style = MaterialTheme.typography.bodySmall)
+                    val nomediaExists = remember(node.ref.path) {
+                        node.ref.backendType == BackendType.LOCAL && File(node.ref.path, ".nomedia").exists()
+                    }
+                    Text(".nomedia 相册屏蔽: ${if (nomediaExists) "已开启" else "未开启"}", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text("大小: ${HashUtils.formatSize(node.size)} (${node.size} B)", style = MaterialTheme.typography.bodySmall)
+                    Text("MIME: ${node.mimeType}", style = MaterialTheme.typography.bodySmall)
+                }
                 Text("修改时间: ${df.format(Date(node.modified))}", style = MaterialTheme.typography.bodySmall)
                 Text("创建时间: ${df.format(Date(node.created))}", style = MaterialTheme.typography.bodySmall)
                 node.collectionName?.let {
@@ -781,7 +869,40 @@ private fun DetailsAndHashContent(
             }
         }
 
-        if (!node.isDirectory) {
+        if (node.isDirectory) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { onComputeFolderSize(node) },
+                    enabled = !state.computingHash,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Calculate, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (state.computingHash) "统计中..." else "计算大小")
+                }
+                Button(
+                    onClick = {
+                        onDismiss()
+                        onOpenFolder(node.ref.path)
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("进入目录")
+                }
+            }
+            if (node.ref.backendType == BackendType.LOCAL) {
+                OutlinedButton(
+                    onClick = { onToggleNomedia(node.ref) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.HideImage, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("切换 .nomedia（防止图片刷入系统相册）")
+                }
+            }
+        } else {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedButton(
                     onClick = { onComputeHashes(node) },
@@ -793,19 +914,21 @@ private fun DetailsAndHashContent(
                     Text(if (state.computingHash) "计算中..." else "计算 MD5/SHA")
                 }
                 Button(onClick = { onOpenExternal(node) }, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Default.OpenInNew, contentDescription = null)
+                    Icon(if (isApk) Icons.Default.Android else Icons.Default.OpenInNew, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
-                    Text("外部打开")
+                    Text(if (isApk) "安装应用" else "外部打开")
                 }
             }
         }
 
         state.hashes?.let { (md5, sha1, sha256) ->
             Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("MD5: $md5", fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall)
-                    Text("SHA-1: $sha1", fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall)
-                    Text("SHA-256: $sha256", fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall)
+                SelectionContainer {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("MD5: $md5", fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall)
+                        Text("SHA-1: $sha1", fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall)
+                        Text("SHA-256: $sha256", fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
         }
