@@ -75,12 +75,23 @@ jobs:
             echo "No release keystore secrets found; generated temporary signing keystore."
           fi
           echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          if [ ! -f "$GITHUB_WORKSPACE/debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore "$GITHUB_WORKSPACE/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
 
       - name: Make gradlew executable
         run: chmod +x gradlew
 
       - name: Run unit tests & build release APK
-        run: ./gradlew :app:testReleaseUnitTest :app:assembleRelease --no-daemon --stacktrace
+        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon --stacktrace
 
       - name: Rename release APK
         run: |
@@ -119,4 +130,4 @@ jobs:
 
       - name: Clean up keystore
         if: always()
-        run: rm -f "${{ github.workspace }}/my-upload-key.jks"
+        run: rm -f "${{ github.workspace }}/my-upload-key.jks" "${{ github.workspace }}/debug.keystore"
