@@ -186,6 +186,35 @@ interface FileIndexDao {
     """)
     suspend fun getRecentOrAllLimited(includeHidden: Boolean, limit: Int = 500): List<FileIndexEntity>
 
+    @Query("""
+        SELECT * FROM file_index
+        WHERE isTrashed = 0
+        AND isDirectory = 0
+        AND (:includeHidden = 1 OR isHidden = 0)
+        AND ext IN (:exts)
+        ORDER BY modified DESC
+        LIMIT :limit
+    """)
+    suspend fun getFilesByExtensions(exts: List<String>, includeHidden: Boolean, limit: Int = 300): List<FileIndexEntity>
+
+    @Query("""
+        SELECT COUNT(*) FROM file_index
+        WHERE isTrashed = 0
+        AND isDirectory = 0
+        AND (:includeHidden = 1 OR isHidden = 0)
+        AND ext IN (:exts)
+    """)
+    suspend fun countFilesByExtensions(exts: List<String>, includeHidden: Boolean): Int
+
+    @Query("""
+        SELECT COALESCE(SUM(size), 0) FROM file_index
+        WHERE isTrashed = 0
+        AND isDirectory = 0
+        AND (:includeHidden = 1 OR isHidden = 0)
+        AND ext IN (:exts)
+    """)
+    suspend fun sumSizeByExtensions(exts: List<String>, includeHidden: Boolean): Long
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(items: List<FileIndexEntity>)
 

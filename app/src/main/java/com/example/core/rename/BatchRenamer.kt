@@ -42,6 +42,10 @@ class BatchRenamer(
         metaCache.clear()
     }
 
+    suspend fun preloadMeta(nodes: List<FileNode>) = withContext(IoDispatchers.scan) {
+        nodes.forEach { readCachedMeta(it) }
+    }
+
     fun buildPreview(
         nodes: List<FileNode>,
         rules: List<RenameRule>,
@@ -72,16 +76,25 @@ class BatchRenamer(
                 when (rule) {
                     is RenameRule.FindReplace -> {
                         if (rule.deleteFromStartOffset != null && rule.deleteCount > 0 && nameNoExt.isNotEmpty()) {
-                            val start = rule.deleteFromStartOffset.coerceIn(0, nameNoExt.length)
-                            val end = (start + rule.deleteCount).coerceIn(start, nameNoExt.length)
-                            nameNoExt = nameNoExt.removeRange(start, end)
+                            if (rule.deleteFromEnd) {
+                                val end = (nameNoExt.length - rule.deleteFromStartOffset).coerceIn(0, nameNoExt.length)
+                                val start = (end - rule.deleteCount).coerceIn(0, end)
+                                nameNoExt = nameNoExt.removeRange(start, end)
+                            } else {
+                                val start = rule.deleteFromStartOffset.coerceIn(0, nameNoExt.length)
+                                val end = (start + rule.deleteCount).coerceIn(start, nameNoExt.length)
+                                nameNoExt = nameNoExt.removeRange(start, end)
+                            }
                         }
                         if (rule.find.isNotEmpty()) {
-                            nameNoExt = if (rule.useRegex) {
-                                val opts = if (rule.ignoreCase) setOf(RegexOption.IGNORE_CASE) else emptySet()
-                                runCatching { nameNoExt.replace(Regex(rule.find, opts), rule.replace) }.getOrDefault(nameNoExt)
-                            } else {
-                                nameNoExt.replace(rule.find, rule.replace, ignoreCase = rule.ignoreCase)
+                            val opts = if (rule.ignoreCase) setOf(RegexOption.IGNORE_CASE) else emptySet()
+                            nameNoExt = when {
+                                rule.useRegex -> runCatching { nameNoExt.replace(Regex(rule.find, opts), rule.replace) }.getOrDefault(nameNoExt)
+                                rule.useWildcard -> {
+                                    val regexPattern = wildcardToRegex(rule.find)
+                                    runCatching { nameNoExt.replace(Regex(regexPattern, opts), rule.replace) }.getOrDefault(nameNoExt)
+                                }
+                                else -> nameNoExt.replace(rule.find, rule.replace, ignoreCase = rule.ignoreCase)
                             }
                         }
                     }
@@ -232,7 +245,7 @@ class BatchRenamer(
             val localItems = valid.filter { it.backendType == BackendType.LOCAL }
             val safItems = valid.filter { it.backendType == BackendType.SAF }
 
-            val completedMappings = mutableListOf<Pair<String, String>>()
+            val completedMappings = mutableListOf<RenameMapping>()
 
             // Local atomic 2-phase rename
             if (localItems.isNotEmpty()) {
@@ -253,7 +266,7 @@ class BatchRenamer(
                     if (!tempFile.renameTo(finalFile)) {
                         throw IllegalStateException("完成重命名失败: ${finalFile.name}")
                     }
-                    completedMappings.add(origFile.absolutePath to finalFile.absolutePath)
+                    completedMappings.add(RenameMapping(origFile.absolutePath, finalFile.absolutePath, BackendType.LOCAL))
                     db.collectionDao().updateMemberPath(origFile.absolutePath, finalFile.absolutePath, finalFile.name)
                     db.fileIndexDao().updatePath(
                         oldPath = origFile.absolutePath,
@@ -271,7 +284,23 @@ class BatchRenamer(
                 for (item in safItems) {
                     val ref = FileRef(BackendType.SAF, item.originalPath, item.uri)
                     val newRef = saf.rename(ref, item.targetName).getOrThrow()
-                    completedMappings.add(item.originalPath to newRef.path)
+                    completedMappings.add(
+                        RenameMapping(
+                            originalPath = item.originalPath,
+                            newPath = newRef.path,
+                            backendType = BackendType.SAF,
+                            oldUri = item.uri,
+                            newUri = newRef.uri
+                        )
+                    )
+                    db.collectionDao().updateMemberPath(item.originalPath, newRef.path, item.targetName)
+                    db.fileIndexDao().updatePath(
+                        oldPath = item.originalPath,
+                        newPath = newRef.path,
+                        newName = item.targetName,
+                        newParent = newRef.path.substringBeforeLast('/', ""),
+                        isHidden = item.targetName.startsWith(".")
+                    )
                 }
             }
 
@@ -285,18 +314,33 @@ class BatchRenamer(
 
     suspend fun undo(batch: RenameBatch): Result<Unit> = withContext(IoDispatchers.heavy) {
         runCatching {
-            val reversedPreview = batch.mappings.map { (orig, nowPath) ->
-                val f = File(nowPath)
-                val origName = orig.substringAfterLast('/')
+            val reversedPreview = batch.mappings.map { m ->
+                val nowName = m.newPath.substringAfterLast('/')
+                val origName = m.originalPath.substringAfterLast('/')
                 RenamePreviewItem(
-                    originalPath = nowPath,
-                    originalName = f.name,
-                    targetName = origName
+                    originalPath = m.newPath,
+                    originalName = nowName,
+                    targetName = origName,
+                    backendType = m.backendType,
+                    uri = m.newUri
                 )
             }
             execute(reversedPreview).getOrThrow()
             Unit
         }
+    }
+
+    private fun wildcardToRegex(pattern: String): String {
+        val sb = StringBuilder()
+        for (ch in pattern) {
+            when (ch) {
+                '*' -> sb.append(".*")
+                '?' -> sb.append(".")
+                '.', '+', '(', ')', '|', '^', '$', '@', '%', '\\', '[', ']', '{', '}' -> sb.append('\\').append(ch)
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
     companion object {
@@ -312,9 +356,11 @@ class BatchRenamer(
                             put("find", r.find)
                             put("replace", r.replace)
                             put("useRegex", r.useRegex)
+                            put("useWildcard", r.useWildcard)
                             put("ignoreCase", r.ignoreCase)
                             r.deleteFromStartOffset?.let { put("delOffset", it) }
                             put("delCount", r.deleteCount)
+                            put("delFromEnd", r.deleteFromEnd)
                         }
                         is RenameRule.InsertAffix -> {
                             put("kind", "InsertAffix")
@@ -363,9 +409,11 @@ class BatchRenamer(
                             find = o.optString("find", ""),
                             replace = o.optString("replace", ""),
                             useRegex = o.optBoolean("useRegex", false),
+                            useWildcard = o.optBoolean("useWildcard", false),
                             ignoreCase = o.optBoolean("ignoreCase", true),
                             deleteFromStartOffset = if (o.has("delOffset")) o.getInt("delOffset") else null,
-                            deleteCount = o.optInt("delCount", 0)
+                            deleteCount = o.optInt("delCount", 0),
+                            deleteFromEnd = o.optBoolean("delFromEnd", false)
                         )
                         "InsertAffix" -> RenameRule.InsertAffix(
                             id = id,

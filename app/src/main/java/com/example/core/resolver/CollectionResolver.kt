@@ -18,7 +18,8 @@ data class ResolvedCandidate(
     val memberCount: Int,
     val sourceLabel: String?,
     val evidences: List<EvidenceEntity>,
-    val childFileNames: List<String>
+    val childFileNames: List<String>,
+    val extraTags: List<String> = emptyList()
 )
 
 /**
@@ -35,7 +36,12 @@ class CollectionResolver(
     private val epRegex = Regex("""(ep?\s*\d+|第\s*\d+\s*[集话期]|s\d+e\d+|\[\d{2,3}\])""", RegexOption.IGNORE_CASE)
     private val trackRegex = Regex("""(^|\s|[-_.])\d{1,2}(\s|[-_.])""")
     private val coverNames = setOf("cover.jpg", "cover.png", "cover.webp", "folder.jpg", "folder.png", "poster.jpg", "comicinfo.xml")
-    private val projectHints = setOf("readme.md", "readme.txt", "build.gradle", "build.gradle.kts", "package.json", "pom.xml", "requirements.txt", "src")
+    private val projectHints = setOf(
+        "readme.md", "readme.txt", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
+        "package.json", "pom.xml", "requirements.txt", "pyproject.toml", "setup.py", "cargo.toml", "go.mod",
+        "cmakelists.txt", "makefile", "pubspec.yaml", "composer.json", "gemfile", ".git", ".gitignore",
+        "project.godot", "export_presets.cfg", ".godot", "projectsettings", "src", "scenes", "scripts", "assets"
+    )
 
     suspend fun evaluateFolder(
         dir: File,
@@ -60,11 +66,18 @@ class CollectionResolver(
         val audios = nonHiddenFiles.filter { MetadataSampler.isAudio(it.name) }
         val videos = nonHiddenFiles.filter { MetadataSampler.isVideo(it.name) }
         val docs = nonHiddenFiles.filter { MetadataSampler.isDoc(it.name) }
+        val projectFiles = nonHiddenFiles.filter { MetadataSampler.isProjectOrCode(it.name) }
+        val godotFiles = nonHiddenFiles.filter { MetadataSampler.ext(it.name) in MetadataSampler.godotExts }
+        val unityFiles = nonHiddenFiles.filter { MetadataSampler.ext(it.name) in MetadataSampler.unityExts }
+        val unrealFiles = nonHiddenFiles.filter { MetadataSampler.ext(it.name) in MetadataSampler.unrealExts }
+        val design3dFiles = nonHiddenFiles.filter { MetadataSampler.ext(it.name) in MetadataSampler.design3dExts }
+        val codeFiles = nonHiddenFiles.filter { MetadataSampler.ext(it.name) in MetadataSampler.codeExts }
 
         val stats = sampler.sampleFolder(nonHiddenFiles)
         val hasCoverOrMeta = nonHiddenFiles.any { it.name.lowercase() in coverNames || it.name.lowercase().endsWith(".nfo") || it.name.lowercase().endsWith(".m3u") }
 
         val buckets = mutableMapOf<CollectionType, MutableList<EvidenceEntity>>()
+        val extraProjectTags = mutableSetOf<String>()
         fun addEv(type: CollectionType, ruleId: String, desc: String, weight: Float) {
             buckets.getOrPut(type) { mutableListOf() }
                 .add(EvidenceEntity(collectionId = 0, ruleId = ruleId, description = desc, weight = weight))
@@ -121,15 +134,58 @@ class CollectionResolver(
             }
         }
 
-        // R008 / R009: Course / Project
-        val allNamesLower = (nonHiddenFiles.map { it.name.lowercase() } + directSubdirs.map { it.name.lowercase() }).toSet()
+        // R008 / R009: Course / Project (Godot, Unity, Unreal, Code, Design/3D)
+        val allNamesLower = (directFiles.map { it.name.lowercase() } + directSubdirs.map { it.name.lowercase() }).toSet()
         val hasProjectHints = allNamesLower.any { it in projectHints }
-        val mimeVariety = listOf(images.isNotEmpty(), videos.isNotEmpty(), docs.isNotEmpty(), audios.isNotEmpty()).count { it }
-        if (hasProjectHints || (mimeVariety >= 2 && docs.isNotEmpty())) {
-            val targetType = if (videos.isNotEmpty() && docs.isNotEmpty()) CollectionType.COURSE else CollectionType.PROJECT
-            addEv(targetType, "R008", "多类型资料聚合或包含项目特征文件", 0.55f)
-            if (directSubdirs.isNotEmpty() && (videos.isNotEmpty() || docs.isNotEmpty())) {
-                addEv(targetType, "R009", "包含稳定子目录与文档/视频组合", 0.30f)
+        val hasGodotRoot = "project.godot" in allNamesLower || ".godot" in allNamesLower || godotFiles.size >= 2
+        val hasUnityRoot = ("assets" in allNamesLower && "projectsettings" in allNamesLower) || unityFiles.size >= 2
+        val hasUnrealRoot = unrealFiles.isNotEmpty()
+        val mimeVariety = listOf(
+            images.isNotEmpty(),
+            videos.isNotEmpty(),
+            docs.isNotEmpty(),
+            audios.isNotEmpty(),
+            projectFiles.isNotEmpty()
+        ).count { it }
+
+        when {
+            hasGodotRoot -> {
+                extraProjectTags += "Godot"
+                val desc = if ("project.godot" in allNamesLower) {
+                    "检测到 Godot 工程文件 (project.godot / .tscn / .gd)"
+                } else {
+                    "检测到 ${godotFiles.size} 个 Godot 场景/脚本文件 (.tscn/.tres/.gd)"
+                }
+                addEv(CollectionType.PROJECT, "R008G", desc, 0.85f)
+            }
+            hasUnityRoot -> {
+                extraProjectTags += "Unity"
+                addEv(CollectionType.PROJECT, "R008U", "检测到 Unity 工程结构或资源 (.unity/.prefab/.meta)", 0.85f)
+            }
+            hasUnrealRoot -> {
+                extraProjectTags += "Unreal"
+                addEv(CollectionType.PROJECT, "R008E", "检测到 Unreal 工程或资产 (.uproject/.uasset)", 0.85f)
+            }
+            design3dFiles.size >= 2 -> {
+                extraProjectTags += "设计/3D"
+                addEv(CollectionType.PROJECT, "R008D", "包含 ${design3dFiles.size} 个 3D/设计工程文件", 0.65f)
+                if (directSubdirs.isNotEmpty() || hasProjectHints) {
+                    addEv(CollectionType.PROJECT, "R009", "包含项目目录结构或说明文档", 0.25f)
+                }
+            }
+            hasProjectHints || codeFiles.size >= 3 || (mimeVariety >= 2 && (docs.isNotEmpty() || projectFiles.isNotEmpty())) -> {
+                val targetType = if (videos.isNotEmpty() && docs.isNotEmpty() && codeFiles.size < 3) {
+                    CollectionType.COURSE
+                } else {
+                    CollectionType.PROJECT
+                }
+                if (targetType == CollectionType.PROJECT && codeFiles.isNotEmpty()) {
+                    extraProjectTags += "代码工程"
+                }
+                addEv(targetType, "R008", "检测到项目配置文件、源码或跨类型资料聚合", 0.55f)
+                if (directSubdirs.isNotEmpty() || codeFiles.size >= 4 || (hasProjectHints && projectFiles.isNotEmpty())) {
+                    addEv(targetType, "R009", "包含稳定子目录或源码/文档工程组合", 0.30f)
+                }
             }
         }
 
@@ -169,7 +225,8 @@ class CollectionResolver(
             memberCount = nonHiddenFiles.size,
             sourceLabel = inferSourceLabel(dir.absolutePath),
             evidences = best.value,
-            childFileNames = nonHiddenFiles.map { it.name }
+            childFileNames = nonHiddenFiles.map { it.name },
+            extraTags = if (best.key == CollectionType.PROJECT) extraProjectTags.toList() else emptyList()
         )
     }
 

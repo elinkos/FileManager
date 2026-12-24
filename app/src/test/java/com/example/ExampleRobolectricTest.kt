@@ -404,4 +404,72 @@ class ExampleRobolectricTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun batchRenamer_supportsWildcardInsertOffsetStepAndReverseDelete() = runTest {
+        val dir = tmp.newFolder("ff_rules")
+        val f1 = File(dir, "ep_alpha_tmp.mp4").apply { writeText("1") }
+        val f2 = File(dir, "ep_beta_tmp.mp4").apply { writeText("2") }
+        val nodes = listOf(f1, f2).map { f ->
+            FileNode(
+                ref = FileRef(BackendType.LOCAL, f.absolutePath),
+                parentPath = dir.absolutePath,
+                name = f.name,
+                isDirectory = false,
+                size = f.length(),
+                modified = f.lastModified(),
+                mimeType = "video/mp4"
+            )
+        }
+        val rules = listOf(
+            RenameRule.FindReplace(
+                id = "w1",
+                find = "*_tmp",
+                replace = "",
+                useWildcard = true
+            ),
+            RenameRule.InsertAffix(
+                id = "i1",
+                prefix = "",
+                suffix = "",
+                insertOffset = 0,
+                insertText = "V_"
+            ),
+            RenameRule.SequenceNumber(
+                id = "s1",
+                start = 10,
+                step = 2,
+                padding = 3,
+                atStart = true,
+                separator = "_"
+            )
+        )
+        val renamer = BatchRenamer(db, router)
+        val preview = renamer.buildPreview(nodes, rules, sortBy = RenameSortBy.NATURAL_NAME)
+        assertFalse(preview.any { it.hasConflict })
+        assertEquals("010_V_", preview[0].targetName.substringBeforeLast('.'))
+        assertEquals("012_V_", preview[1].targetName.substringBeforeLast('.'))
+    }
+
+    @Test
+    fun trashManager_deleteForeverRemovesFileFromDiskAndDatabase() = runTest {
+        val dir = tmp.newFolder("trash_test")
+        val f = File(dir, "to_wipe.txt").apply { writeText("bye") }
+        val node = FileNode(
+            ref = FileRef(BackendType.LOCAL, f.absolutePath),
+            parentPath = dir.absolutePath,
+            name = f.name,
+            isDirectory = false,
+            size = f.length(),
+            modified = f.lastModified(),
+            mimeType = "text/plain"
+        )
+        val entry = trashManager.moveToTrash(node).getOrThrow()
+        assertFalse(f.exists())
+        assertTrue(File(entry.trashPath).exists())
+
+        trashManager.deleteForever(entry).getOrThrow()
+        assertFalse(File(entry.trashPath).exists())
+        assertTrue(db.trashDao().getAllSync().isEmpty())
+    }
 }

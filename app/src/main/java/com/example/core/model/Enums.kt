@@ -181,3 +181,13 @@ enum class ReceiveDisposition(val displayName: String) {
     NEW_COLLECTION("立即建为合集")
 }
 
+enum class FileCategory(val displayName: String) {
+    IMAGES("图片"),
+    VIDEOS("视频"),
+    AUDIO("音频"),
+    DOCS("文档"),
+    ARCHIVES("压缩包"),
+    PROJECTS("工程/代码"),
+    APKS("安装包")
+}
+

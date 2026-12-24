@@ -40,6 +40,8 @@ import com.example.core.resolver.MetadataSampler
 import com.example.ui.MainViewModel
 import com.example.ui.components.BatchRenameDialog
 import com.example.ui.components.CollectionTypeBadge
+import com.example.ui.components.PathFormatter
+import com.example.ui.components.ScrollableBreadcrumbBar
 import com.example.ui.theme.MonoFontFamily
 import kotlinx.coroutines.launch
 import java.io.File
@@ -97,6 +99,7 @@ fun FileBrowserScreen(
     var showMoreMenu by remember { mutableStateOf(false) }
     var showCompressDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
+    var renameTargetNodes by remember { mutableStateOf<List<FileNode>>(emptyList()) }
     var showMarkCollectionNode by remember { mutableStateOf<FileNode?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -141,6 +144,27 @@ fun FileBrowserScreen(
                         }
                     }
 
+                    // Prominent Batch Rename (FFRename) button
+                    IconButton(
+                        onClick = {
+                            val targets = if (selectedNodes.isNotEmpty()) selectedNodes
+                            else currentTab?.let { tabEntries[it.id].orEmpty() }.orEmpty()
+                            if (targets.isEmpty()) {
+                                vm.emitMessage("当前目录暂无可更名项")
+                            } else {
+                                renameTargetNodes = targets
+                                showRenameDialog = true
+                            }
+                        },
+                        modifier = Modifier.testTag("toolbar_batch_rename_button")
+                    ) {
+                        Icon(
+                            Icons.Default.DriveFileRenameOutline,
+                            contentDescription = "批量更名（菲菲更名）",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
                     // Prominent Hidden Files Toggle (Requested explicitly by user)
                     IconButton(
                         onClick = { vm.toggleShowHiddenFiles() },
@@ -169,6 +193,20 @@ fun FileBrowserScreen(
                             Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
                         }
                         DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("批量更名 (菲菲更名管道)") },
+                                leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    val targets = if (selectedNodes.isNotEmpty()) selectedNodes
+                                    else currentTab?.let { tabEntries[it.id].orEmpty() }.orEmpty()
+                                    if (targets.isEmpty()) vm.emitMessage("当前目录暂无可更名项")
+                                    else {
+                                        renameTargetNodes = targets
+                                        showRenameDialog = true
+                                    }
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text("新建文件夹") },
                                 leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null) },
@@ -317,7 +355,12 @@ fun FileBrowserScreen(
                     item { TextButton(onClick = { vm.invertSelection() }) { Text("反选") } }
                     item { TextButton(onClick = { vm.copyToClipboard(selectedNodes, false) }) { Text("复制") } }
                     item { TextButton(onClick = { vm.copyToClipboard(selectedNodes, true) }) { Text("剪切") } }
-                    item { TextButton(onClick = { showRenameDialog = true }) { Text("批量更名") } }
+                    item {
+                        TextButton(onClick = {
+                            renameTargetNodes = selectedNodes
+                            showRenameDialog = true
+                        }) { Text("批量更名") }
+                    }
                     item { TextButton(onClick = { showCompressDialog = true }) { Text("打包压缩") } }
                     item {
                         TextButton(onClick = {
@@ -367,6 +410,8 @@ fun FileBrowserScreen(
                         onRequestMarkCollection = { showMarkCollectionNode = it },
                         onRequestNomedia = { vm.toggleNomedia(it.ref) },
                         onRequestDetails = { vm.computeNodeHashes(it) },
+                        onNavigateToPath = { path -> vm.navigateTo(FileRef(BackendType.LOCAL, path), false) },
+                        onCopyPath = { vm.emitMessage("已复制路径") },
                         onLoadThumbnail = vm::loadThumbnail
                     )
                 }
@@ -399,6 +444,8 @@ fun FileBrowserScreen(
                             onRequestMarkCollection = { showMarkCollectionNode = it },
                             onRequestNomedia = { vm.toggleNomedia(it.ref) },
                             onRequestDetails = { vm.computeNodeHashes(it) },
+                            onNavigateToPath = { path -> vm.navigateTo(FileRef(BackendType.LOCAL, path), false) },
+                            onCopyPath = { vm.emitMessage("已复制路径") },
                             onLoadThumbnail = vm::loadThumbnail,
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
@@ -419,6 +466,8 @@ fun FileBrowserScreen(
                             onRequestMarkCollection = { showMarkCollectionNode = it },
                             onRequestNomedia = { vm.toggleNomedia(it.ref) },
                             onRequestDetails = { vm.computeNodeHashes(it) },
+                            onNavigateToPath = { path -> vm.navigateTo(FileRef(BackendType.LOCAL, path), true) },
+                            onCopyPath = { vm.emitMessage("已复制路径") },
                             onLoadThumbnail = vm::loadThumbnail,
                             modifier = Modifier.weight(1f).fillMaxHeight()
                         )
@@ -441,6 +490,8 @@ fun FileBrowserScreen(
                             onRequestMarkCollection = { showMarkCollectionNode = it },
                             onRequestNomedia = { vm.toggleNomedia(it.ref) },
                             onRequestDetails = { vm.computeNodeHashes(it) },
+                            onNavigateToPath = { path -> vm.navigateTo(FileRef(BackendType.LOCAL, path), false) },
+                            onCopyPath = { vm.emitMessage("已复制路径") },
                             onLoadThumbnail = vm::loadThumbnail,
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         )
@@ -461,6 +512,8 @@ fun FileBrowserScreen(
                             onRequestMarkCollection = { showMarkCollectionNode = it },
                             onRequestNomedia = { vm.toggleNomedia(it.ref) },
                             onRequestDetails = { vm.computeNodeHashes(it) },
+                            onNavigateToPath = { path -> vm.navigateTo(FileRef(BackendType.LOCAL, path), true) },
+                            onCopyPath = { vm.emitMessage("已复制路径") },
                             onLoadThumbnail = vm::loadThumbnail,
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         )
@@ -629,12 +682,14 @@ fun FileBrowserScreen(
         )
     }
 
-    if (showRenameDialog && selectedNodes.isNotEmpty()) {
+    if (showRenameDialog && renameTargetNodes.isNotEmpty()) {
         BatchRenameDialog(
-            nodes = selectedNodes,
+            nodes = renameTargetNodes,
             presets = renamePresets,
+            preloadMeta = vm::preloadBatchRenameMeta,
             buildPreview = vm::previewBatchRename,
             onSavePreset = vm::saveRenamePreset,
+            onDeletePreset = vm::deleteRenamePreset,
             onExecute = vm::executeBatchRename,
             onDismiss = { showRenameDialog = false }
         )
@@ -679,6 +734,8 @@ private fun PaneContent(
     onRequestMarkCollection: (FileNode) -> Unit,
     onRequestNomedia: (FileNode) -> Unit,
     onRequestDetails: (FileNode) -> Unit,
+    onNavigateToPath: (String) -> Unit,
+    onCopyPath: (String) -> Unit,
     onLoadThumbnail: suspend (FileNode) -> File?,
     modifier: Modifier = Modifier
 ) {
@@ -691,25 +748,35 @@ private fun PaneContent(
             .clickable { onFocusPane() }
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Path Header
+            // Breadcrumb Path Header (scrollable, clickable segments + copy full path)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onNavigateUp) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回上级目录")
+                IconButton(onClick = onNavigateUp, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回上级目录", modifier = Modifier.size(18.dp))
                 }
-                Text(
-                    text = tabState.currentRef.path,
-                    fontFamily = MonoFontFamily,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                if (tabState.currentRef.backendType == BackendType.LOCAL) {
+                    ScrollableBreadcrumbBar(
+                        path = tabState.currentRef.path,
+                        onNavigateToPath = onNavigateToPath,
+                        onCopyPath = onCopyPath,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    Text(
+                        text = PathFormatter.middleEllipsis(tabState.currentRef.path, 38),
+                        fontFamily = MonoFontFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
                 Text(
                     text = "${entries.size} 项",
                     style = MaterialTheme.typography.labelSmall,

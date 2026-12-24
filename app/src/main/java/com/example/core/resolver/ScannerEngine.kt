@@ -194,9 +194,10 @@ class ScannerEngine(
         db.collectionDao().deleteEvidencesForCollection(id)
         db.collectionDao().insertEvidences(candidate.evidences.map { it.copy(collectionId = id) })
 
-        // Attach TYPE and SOURCE tags automatically
+        // Attach TYPE, SOURCE, and detected engine/project tags automatically
         attachTag(id, candidate.type.displayName, TagDimension.TYPE)
         candidate.sourceLabel?.let { attachTag(id, it, TagDimension.SOURCE) }
+        candidate.extraTags.forEach { attachTag(id, it, TagDimension.THEME) }
         return id
     }
 

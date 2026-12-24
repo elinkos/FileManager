@@ -2,7 +2,7 @@
     <string name="app_name">文件管理器</string>
     <string name="tab_collections">合集</string>
     <string name="tab_files">文件</string>
-    <string name="tab_audit">查账</string>
+    <string name="tab_audit">空间</string>
     <string name="tab_transfer">传输</string>
     <string name="cd_search">搜索</string>
     <string name="cd_settings">设置</string>

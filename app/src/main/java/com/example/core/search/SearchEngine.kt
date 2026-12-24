@@ -162,6 +162,8 @@ class SearchEngine(private val db: AppDatabase) {
                 "audio", "music" -> MetadataSampler.isAudio(item.name)
                 "doc", "document" -> MetadataSampler.isDoc(item.name)
                 "archive", "zip" -> MetadataSampler.isArchive(item.name)
+                "project", "code", "godot", "unity" -> MetadataSampler.isProjectOrCode(item.name)
+                "apk", "app" -> MetadataSampler.isApk(item.name)
                 "dir", "folder" -> item.isDirectory
                 else -> item.mimeType.contains(tf, ignoreCase = true)
             }

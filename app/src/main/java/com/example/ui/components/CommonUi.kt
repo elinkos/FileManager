@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
@@ -20,8 +21,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,6 +49,210 @@ import java.nio.charset.Charset
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+object PathFormatter {
+    private const val PRIMARY_PREFIX = "/storage/emulated/0"
+
+    fun displayPath(rawPath: String): String {
+        return when {
+            rawPath == PRIMARY_PREFIX -> "内部存储"
+            rawPath.startsWith("$PRIMARY_PREFIX/") -> "内部存储/" + rawPath.removePrefix("$PRIMARY_PREFIX/")
+            rawPath.startsWith("/storage/") -> rawPath.removePrefix("/storage/")
+            else -> rawPath
+        }
+    }
+
+    /**
+     * Preserves head ("内部存储") and tail ("parent/filename"), eliding middle segments
+     * so mobile screens always show the actual target folder/file name.
+     */
+    fun middleEllipsis(rawPath: String, maxChars: Int = 38): String {
+        val pretty = displayPath(rawPath)
+        if (pretty.length <= maxChars) return pretty
+        val parts = pretty.split('/').filter { it.isNotEmpty() }
+        if (parts.size <= 2) {
+            val keepTail = (maxChars - 6).coerceAtLeast(10)
+            return pretty.take(5) + "…" + pretty.takeLast(keepTail)
+        }
+        val head = parts.first()
+        val tailTwo = parts.takeLast(2).joinToString("/")
+        val candidate = "$head/…/$tailTwo"
+        if (candidate.length <= maxChars) return candidate
+        val tailOne = parts.last()
+        val shortCandidate = "$head/…/$tailOne"
+        return if (shortCandidate.length <= maxChars) shortCandidate
+        else "$head/…/${tailOne.takeLast((maxChars - head.length - 4).coerceAtLeast(8))}"
+    }
+
+    data class BreadcrumbSegment(val label: String, val fullPath: String)
+
+    fun toBreadcrumbs(rawPath: String): List<BreadcrumbSegment> {
+        if (rawPath.startsWith(PRIMARY_PREFIX)) {
+            val rest = rawPath.removePrefix(PRIMARY_PREFIX).trimStart('/')
+            val list = mutableListOf(BreadcrumbSegment("内部存储", PRIMARY_PREFIX))
+            if (rest.isNotEmpty()) {
+                var acc = PRIMARY_PREFIX
+                for (seg in rest.split('/').filter { it.isNotEmpty() }) {
+                    acc = "$acc/$seg"
+                    list.add(BreadcrumbSegment(seg, acc))
+                }
+            }
+            return list
+        }
+        val parts = rawPath.split('/').filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return listOf(BreadcrumbSegment("/", "/"))
+        val list = mutableListOf<BreadcrumbSegment>()
+        var acc = if (rawPath.startsWith("/")) "" else ""
+        for (seg in parts) {
+            acc = if (rawPath.startsWith("/")) "$acc/$seg" else if (acc.isEmpty()) seg else "$acc/$seg"
+            list.add(BreadcrumbSegment(seg, acc))
+        }
+        return list
+    }
+
+    fun targetFolderForJump(rawPath: String, isDirectory: Boolean): String {
+        if (isDirectory) return rawPath
+        val f = File(rawPath)
+        if (f.exists() && f.isDirectory) return f.absolutePath
+        return rawPath.substringBeforeLast('/', rawPath).ifBlank { rawPath }
+    }
+}
+
+@Composable
+fun ScrollableBreadcrumbBar(
+    path: String,
+    onNavigateToPath: (String) -> Unit,
+    onCopyPath: (String) -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val segments = remember(path) { PathFormatter.toBreadcrumbs(path) }
+    val listState = rememberLazyListState()
+    var showFullDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(segments.size, path) {
+        if (segments.isNotEmpty()) {
+            listState.animateScrollToItem(segments.lastIndex)
+        }
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+    ) {
+        LazyRow(
+            state = listState,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f)
+        ) {
+            itemsIndexed(segments, key = { idx, seg -> "${idx}_${seg.fullPath}" }) { idx, seg ->
+                val isLast = idx == segments.lastIndex
+                Text(
+                    text = seg.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (isLast) FontWeight.Bold else FontWeight.Normal,
+                    color = if (isLast) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onNavigateToPath(seg.fullPath) }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                )
+                if (!isLast) {
+                    Icon(
+                        Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        IconButton(
+            onClick = { showFullDialog = true },
+            modifier = Modifier.size(28.dp)
+        ) {
+            Icon(
+                Icons.Default.UnfoldMore,
+                contentDescription = "查看或复制完整路径",
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+
+    if (showFullDialog) {
+        val clipboardMgr = LocalClipboardManager.current
+        AlertDialog(
+            onDismissRequest = { showFullDialog = false },
+            title = { Text("完整路径") },
+            text = {
+                Text(
+                    text = path,
+                    fontFamily = MonoFontFamily,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    clipboardMgr.setText(AnnotatedString(path))
+                    onCopyPath(path)
+                    showFullDialog = false
+                }) { Text("复制路径") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFullDialog = false }) { Text("关闭") }
+            }
+        )
+    }
+}
+
+@Composable
+fun ClickablePathRow(
+    path: String,
+    isDirectory: Boolean = false,
+    prefixLabel: String? = null,
+    onOpenPath: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember(path) { mutableStateOf(false) }
+    val display = remember(path, expanded) {
+        if (expanded) PathFormatter.displayPath(path) else PathFormatter.middleEllipsis(path, 42)
+    }
+    val jumpPath = remember(path, isDirectory) { PathFormatter.targetFolderForJump(path, isDirectory) }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .clickable { onOpenPath(jumpPath) }
+            .padding(vertical = 2.dp, horizontal = 2.dp)
+    ) {
+        Icon(
+            Icons.Default.SubdirectoryArrowRight,
+            contentDescription = "进入目录",
+            modifier = Modifier.size(14.dp),
+            tint = MaterialTheme.colorScheme.primary
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = if (prefixLabel != null) "$prefixLabel$display" else display,
+            fontFamily = MonoFontFamily,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = if (expanded) 4 else 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+        Spacer(Modifier.width(4.dp))
+        Icon(
+            if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            contentDescription = "展开完整路径",
+            modifier = Modifier
+                .size(16.dp)
+                .clickable { expanded = !expanded },
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
 
 @Composable
 fun CollectionTypeBadge(type: CollectionType, modifier: Modifier = Modifier) {
@@ -143,6 +350,7 @@ fun FilePreviewModal(
     savedPasswords: List<ArchivePasswordEntry> = emptyList(),
     onDismiss: () -> Unit,
     onOpenExternal: (FileNode) -> Unit,
+    onOpenFolder: (String) -> Unit = {},
     onComputeHashes: (FileNode) -> Unit,
     onSaveText: (FileNode, String, String) -> Unit,
     onReloadArchiveCharset: (FileNode, String) -> Unit,
@@ -181,6 +389,7 @@ fun FilePreviewModal(
                     state = state,
                     onDismiss = onDismiss,
                     onOpenExternal = onOpenExternal,
+                    onOpenFolder = onOpenFolder,
                     onComputeHashes = onComputeHashes
                 )
             }
@@ -539,6 +748,7 @@ private fun DetailsAndHashContent(
     state: PreviewModalState.DetailsAndHash,
     onDismiss: () -> Unit,
     onOpenExternal: (FileNode) -> Unit,
+    onOpenFolder: (String) -> Unit,
     onComputeHashes: (FileNode) -> Unit
 ) {
     val node = state.node
@@ -551,7 +761,15 @@ private fun DetailsAndHashContent(
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(node.name, style = MaterialTheme.typography.titleMedium)
-                Text("路径: ${node.ref.path}", style = MaterialTheme.typography.bodySmall, fontFamily = MonoFontFamily)
+                ClickablePathRow(
+                    path = node.ref.path,
+                    isDirectory = node.isDirectory,
+                    prefixLabel = "路径: ",
+                    onOpenPath = { targetPath ->
+                        onDismiss()
+                        onOpenFolder(targetPath)
+                    }
+                )
                 Text("后端: ${node.ref.backendType.displayName}  ·  隐藏: ${if (node.isHidden) "是" else "否"}", style = MaterialTheme.typography.bodySmall)
                 Text("大小: ${HashUtils.formatSize(node.size)} (${node.size} B)", style = MaterialTheme.typography.bodySmall)
                 Text("MIME: ${node.mimeType}", style = MaterialTheme.typography.bodySmall)

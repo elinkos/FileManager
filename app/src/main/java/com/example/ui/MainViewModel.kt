@@ -59,6 +59,13 @@ data class ConflictDialogState(
     val onConfirm: (ConflictPolicy) -> Unit
 )
 
+@Immutable
+data class CategorySummary(
+    val category: FileCategory,
+    val count: Int,
+    val totalBytes: Long
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val container: AppContainer = (application as FolioVaultApp).container
@@ -182,6 +189,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _apkPackages = MutableStateFlow<List<ApkPackageInfo>>(emptyList())
     val apkPackages: StateFlow<List<ApkPackageInfo>> = _apkPackages.asStateFlow()
 
+    private val _selectedFileCategory = MutableStateFlow(FileCategory.IMAGES)
+    val selectedFileCategory: StateFlow<FileCategory> = _selectedFileCategory.asStateFlow()
+
+    private val _categorySummaries = MutableStateFlow<List<CategorySummary>>(emptyList())
+    val categorySummaries: StateFlow<List<CategorySummary>> = _categorySummaries.asStateFlow()
+
+    val categoryFiles: StateFlow<List<FileIndexEntity>> = combine(_selectedFileCategory, prefs) { cat, p ->
+        cat to p.showHiddenFiles
+    }.flatMapLatest { (cat, showHidden) ->
+        flow {
+            val exts = MetadataSampler.extensionsForCategory(cat)
+            emit(
+                withContext(IoDispatchers.scan) {
+                    db.fileIndexDao().getFilesByExtensions(exts, showHidden, limit = 300)
+                }
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val reverseShareState: StateFlow<ReverseShareState> = localSendManager.reverseShare
 
     val archivePasswords: StateFlow<List<ArchivePasswordEntry>> = passwordVault.passwords
@@ -287,6 +313,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             prefs.map { it.showHiddenFiles }.distinctUntilChanged().collect {
                 refreshAllTabs()
+                refreshCategorySummaries()
             }
         }
         viewModelScope.launch {
@@ -719,14 +746,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             trashManager.deleteForever(entry)
                 .onSuccess { emitMessage("已彻底删除 ${entry.displayName}") }
+                .onFailure { emitMessage(it.message ?: "彻底删除失败") }
         }
     }
 
     fun emptyTrash() {
         viewModelScope.launch {
-            trashManager.emptyTrash().onSuccess { count ->
-                emitMessage("已清空回收站 ($count 项)")
-            }
+            trashManager.emptyTrash()
+                .onSuccess { count -> emitMessage("已清空回收站 ($count 项)") }
+                .onFailure { emitMessage(it.message ?: "清空回收站失败") }
         }
     }
 
@@ -1023,6 +1051,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 update("已扫描 $dirs 个目录: ${path.substringAfterLast('/')}", dirs, 0)
             }.getOrThrow()
             refreshAllTabs()
+            refreshCategorySummaries()
             emitMessage("扫描完成: 索引 ${summary.indexedFiles} 文件，确认 ${summary.confirmedCollections} 个合集，待确认 ${summary.pendingCollections} 个")
         }
     }
@@ -1193,20 +1222,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Audit, Duplicates, OrganizePlan & APK Inspector ---
 
+    fun selectFileCategory(category: FileCategory) {
+        _selectedFileCategory.value = category
+    }
+
+    fun refreshCategorySummaries() {
+        viewModelScope.launch(IoDispatchers.scan) {
+            val showHidden = prefs.value.showHiddenFiles
+            val dao = db.fileIndexDao()
+            val list = FileCategory.entries.map { cat ->
+                val exts = MetadataSampler.extensionsForCategory(cat)
+                CategorySummary(
+                    category = cat,
+                    count = dao.countFilesByExtensions(exts, showHidden),
+                    totalBytes = dao.sumSizeByExtensions(exts, showHidden)
+                )
+            }
+            _categorySummaries.value = list
+        }
+    }
+
+    fun openFileIndexNode(entity: FileIndexEntity) {
+        openNodePreview(
+            FileNode(
+                ref = FileRef(entity.backendType, entity.path, entity.uri, entity.volumeId),
+                parentPath = entity.parentPath,
+                name = entity.name,
+                isDirectory = entity.isDirectory,
+                size = entity.size,
+                modified = entity.modified,
+                mimeType = entity.mimeType,
+                isHidden = entity.isHidden,
+                collectionId = entity.collectionId,
+                collectionName = entity.collectionName
+            )
+        )
+    }
+
     fun setLargeThreshold(bytes: Long) {
         _largeThresholdBytes.value = bytes
     }
 
     fun runAuditScan() {
-        taskQueue.launchTask(TaskType.AUDIT, "执行存储查账与三阶段查重") { update ->
+        taskQueue.launchTask(TaskType.AUDIT, "执行空间分析与三阶段查重") { update ->
             update("正在统计卷容量与物理/逻辑占用...", 1, 4)
             auditService.runFullAudit().getOrThrow()
             update("正在扫描空文件与残留...", 2, 4)
             _cleanupCandidates.value = auditService.findCleanupCandidates()
             update("正在检查安装包与签名指纹...", 3, 4)
             _apkPackages.value = apkInspector.scanApks()
-            update("查账完成", 4, 4)
-            emitMessage("存储查账与查重更新完成")
+            refreshCategorySummaries()
+            update("空间分析完成", 4, 4)
+            emitMessage("空间分析与类型统计更新完成")
         }
     }
 
@@ -1320,6 +1387,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // --- Batch Renamer & Presets ---
+
+    suspend fun preloadBatchRenameMeta(nodes: List<FileNode>) {
+        batchRenamer.preloadMeta(nodes)
+    }
 
     fun previewBatchRename(
         nodes: List<FileNode>,

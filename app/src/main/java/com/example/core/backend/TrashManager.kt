@@ -1,6 +1,7 @@
 package com.example.core.backend
 
 import android.content.Context
+import android.os.Build
 import android.os.Environment
 import com.example.core.database.CollectionDao
 import com.example.core.database.FileIndexDao
@@ -9,6 +10,7 @@ import com.example.core.database.TrashEntryEntity
 import com.example.core.model.*
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
 import java.util.UUID
 
 class TrashManager(
@@ -35,16 +37,21 @@ class TrashManager(
                     if (!srcFile.exists()) throw IllegalStateException("文件不存在: ${node.name}")
 
                     val extRoot = Environment.getExternalStorageDirectory()
-                    val sameVolTrashDir = if (srcFile.absolutePath.startsWith(extRoot.absolutePath) && extRoot.canWrite()) {
-                        File(extRoot, ".mng_trash")
+                    val candidateDotTrash = File(extRoot, ".mng_trash")
+                    val canUseSameVol = srcFile.absolutePath.startsWith(extRoot.absolutePath) &&
+                        extRoot.canWrite() &&
+                        (candidateDotTrash.exists() || candidateDotTrash.mkdirs()) &&
+                        candidateDotTrash.canWrite()
+
+                    val sameVolTrashDir = if (canUseSameVol) {
+                        candidateDotTrash
                     } else {
-                        File(context.filesDir, ".mng_trash_fallback")
+                        File(context.filesDir, ".mng_trash_fallback").apply { mkdirs() }
                     }
-                    sameVolTrashDir.mkdirs()
 
                     val uniqueName = "${now}_${UUID.randomUUID().toString().take(6)}_${srcFile.name}"
                     val dstFile = File(sameVolTrashDir, uniqueName)
-                    val trashType = if (sameVolTrashDir.parentFile == extRoot) {
+                    val trashType = if (canUseSameVol) {
                         TrashType.SAME_VOLUME_DOT_TRASH
                     } else {
                         TrashType.PRIVATE_DIR_FALLBACK
@@ -52,8 +59,14 @@ class TrashManager(
 
                     val moved = srcFile.renameTo(dstFile)
                     if (!moved) {
-                        srcFile.copyRecursively(dstFile, overwrite = true)
-                        srcFile.deleteRecursively()
+                        if (!srcFile.copyRecursively(dstFile, overwrite = true) || !dstFile.exists()) {
+                            dstFile.deleteRecursively()
+                            throw IllegalStateException("移入回收站失败（无法复制或无写入权限）: ${node.name}")
+                        }
+                        forceDeleteRecursively(srcFile)
+                        if (srcFile.exists()) {
+                            throw IllegalStateException("已复制到回收站但无法删除源文件: ${node.name}")
+                        }
                     }
 
                     val actualSize = if (node.isDirectory) computeSize(dstFile) else dstFile.length()
@@ -142,7 +155,13 @@ class TrashManager(
 
     suspend fun deleteForever(entry: TrashEntryEntity): Result<Unit> = withContext(IoDispatchers.heavy) {
         runCatching {
-            File(entry.trashPath).deleteRecursively()
+            val trashFile = File(entry.trashPath)
+            if (trashFile.exists()) {
+                forceDeleteRecursively(trashFile)
+                if (trashFile.exists()) {
+                    throw IllegalStateException("无法彻底删除「${entry.displayName}」，请检查存储管理权限或文件是否被占用")
+                }
+            }
             fileIndexDao.deleteByPathPrefix(entry.originalPath)
             trashDao.deleteById(entry.id)
         }
@@ -151,12 +170,39 @@ class TrashManager(
     suspend fun emptyTrash(): Result<Int> = withContext(IoDispatchers.heavy) {
         runCatching {
             val all = trashDao.getAllSync()
-            all.forEach {
-                File(it.trashPath).deleteRecursively()
-                fileIndexDao.deleteByPathPrefix(it.originalPath)
+            var deleted = 0
+            var failed = 0
+            for (entry in all) {
+                val trashFile = File(entry.trashPath)
+                if (trashFile.exists()) {
+                    runCatching { forceDeleteRecursively(trashFile) }
+                }
+                if (!trashFile.exists()) {
+                    fileIndexDao.deleteByPathPrefix(entry.originalPath)
+                    trashDao.deleteById(entry.id)
+                    deleted++
+                } else {
+                    failed++
+                }
             }
-            trashDao.clearAll()
-            all.size
+            if (failed > 0) {
+                throw IllegalStateException("已删除 $deleted 项，另有 $failed 项无权限或被占用未能删除")
+            }
+            deleted
+        }
+    }
+
+    private fun forceDeleteRecursively(target: File) {
+        if (!target.exists()) return
+        if (target.isDirectory) {
+            target.setWritable(true)
+            target.listFiles()?.forEach { child ->
+                forceDeleteRecursively(child)
+            }
+        }
+        target.setWritable(true)
+        if (!target.delete() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Files.deleteIfExists(target.toPath())
         }
     }
 

@@ -95,9 +95,11 @@ sealed interface RenameRule {
         val find: String,
         val replace: String,
         val useRegex: Boolean = false,
+        val useWildcard: Boolean = false,
         val ignoreCase: Boolean = true,
         val deleteFromStartOffset: Int? = null,
-        val deleteCount: Int = 0
+        val deleteCount: Int = 0,
+        val deleteFromEnd: Boolean = false
     ) : RenameRule
 
     data class InsertAffix(
@@ -155,10 +157,19 @@ data class RenamePreviewItem(
 )
 
 @Immutable
+data class RenameMapping(
+    val originalPath: String,
+    val newPath: String,
+    val backendType: BackendType = BackendType.LOCAL,
+    val oldUri: String? = null,
+    val newUri: String? = null
+)
+
+@Immutable
 data class RenameBatch(
     val id: String,
     val timestamp: Long,
-    val mappings: List<Pair<String, String>> // originalPath to newPath
+    val mappings: List<RenameMapping>
 )
 
 @Immutable

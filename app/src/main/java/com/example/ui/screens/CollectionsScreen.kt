@@ -35,6 +35,7 @@ import com.example.core.database.TagEntity
 import com.example.core.model.*
 import com.example.ui.MainViewModel
 import com.example.ui.components.BatchRenameDialog
+import com.example.ui.components.ClickablePathRow
 import com.example.ui.components.CollectionTypeBadge
 import com.example.ui.components.ConfidencePill
 import com.example.ui.theme.MonoFontFamily
@@ -379,6 +380,15 @@ fun CollectionsScreen(
             pending = pendingCollections,
             onConfirm = { col, type -> vm.confirmCollection(col, type) },
             onReject = { col, global -> vm.rejectCollection(col, global) },
+            onOpenFolder = { col ->
+                showPendingSheet = false
+                val target = if (col.sourceType == CollectionSourceType.FOLDER) {
+                    FileRef(col.backendType, col.sourcePath, col.sourceUri, col.volumeId)
+                } else {
+                    FileRef(col.backendType, File(col.sourcePath).parent ?: col.sourcePath, col.sourceUri, col.volumeId)
+                }
+                onJumpToFolder(target)
+            },
             onDismiss = { showPendingSheet = false }
         )
     }
@@ -388,8 +398,10 @@ fun CollectionsScreen(
             nodes = nodes,
             collectionName = col.name,
             presets = renamePresets,
+            preloadMeta = vm::preloadBatchRenameMeta,
             buildPreview = vm::previewBatchRename,
             onSavePreset = vm::saveRenamePreset,
+            onDeletePreset = vm::deleteRenamePreset,
             onExecute = vm::executeBatchRename,
             onDismiss = { renameCollectionMembers = null }
         )
@@ -590,7 +602,11 @@ private fun CollectionDetailDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 item(key = "path") {
-                    Text(col.sourcePath, fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    ClickablePathRow(
+                        path = col.sourcePath,
+                        isDirectory = col.sourceType == CollectionSourceType.FOLDER,
+                        onOpenPath = { onOpenInBrowser() }
+                    )
                 }
                 if (col.status == CollectionStatus.MISSING) {
                     item(key = "reconnect") {
@@ -724,6 +740,7 @@ private fun PendingReviewDialog(
     pending: List<CollectionEntity>,
     onConfirm: (CollectionEntity, CollectionType?) -> Unit,
     onReject: (CollectionEntity, Boolean) -> Unit,
+    onOpenFolder: (CollectionEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -743,7 +760,11 @@ private fun PendingReviewDialog(
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(col.name, style = MaterialTheme.typography.titleSmall)
-                                Text(col.sourcePath, fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                ClickablePathRow(
+                                    path = col.sourcePath,
+                                    isDirectory = col.sourceType == CollectionSourceType.FOLDER,
+                                    onOpenPath = { onOpenFolder(col) }
+                                )
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                     ConfidencePill(col.confidence)
                                     Box {

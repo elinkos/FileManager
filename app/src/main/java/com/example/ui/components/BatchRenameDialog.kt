@@ -25,13 +25,35 @@ import com.example.ui.theme.SemanticDanger
 import com.example.ui.theme.SemanticSuccess
 import java.util.UUID
 
+private val builtInFfPresets: List<Pair<String, List<RenameRule>>> by lazy {
+    listOf(
+        "001_原名" to listOf(
+            RenameRule.SequenceNumber(id = "bi_seq", start = 1, step = 1, padding = 3, atStart = true, separator = "_")
+        ),
+        "合集_序号" to listOf(
+            RenameRule.TemplateVars(id = "bi_col", pattern = "{CollectionName}_{Index}")
+        ),
+        "拍摄日期_机型" to listOf(
+            RenameRule.TemplateVars(id = "bi_exif", pattern = "{EXIF:DateTaken}_{EXIF:Model}_{Index}")
+        ),
+        "歌手 - 歌名" to listOf(
+            RenameRule.TemplateVars(id = "bi_id3", pattern = "{ID3:Artist} - {ID3:Title}")
+        ),
+        "清理[标签]括号" to listOf(
+            RenameRule.FindReplace(id = "bi_clean", find = """\[.*?\]|\(.*?\)""", replace = "", useRegex = true)
+        )
+    )
+}
+
 @Composable
 fun BatchRenameDialog(
     nodes: List<FileNode>,
     collectionName: String? = null,
     presets: List<RenamePreset> = emptyList(),
+    preloadMeta: (suspend (List<FileNode>) -> Unit)? = null,
     buildPreview: (List<FileNode>, List<RenameRule>, String?, RenameSortBy) -> List<RenamePreviewItem>,
     onSavePreset: (String, List<RenameRule>) -> Unit = { _, _ -> },
+    onDeletePreset: (String) -> Unit = {},
     onExecute: (List<RenamePreviewItem>) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -44,8 +66,16 @@ fun BatchRenameDialog(
     }
     var sortBy by remember { mutableStateOf(RenameSortBy.NATURAL_NAME) }
     var showSavePreset by remember { mutableStateOf(false) }
+    var metaVersion by remember { mutableIntStateOf(0) }
 
-    val preview = remember(nodes, rules, collectionName, sortBy) {
+    LaunchedEffect(nodes) {
+        if (preloadMeta != null && nodes.isNotEmpty()) {
+            preloadMeta(nodes)
+            metaVersion++
+        }
+    }
+
+    val preview = remember(nodes, rules, collectionName, sortBy, metaVersion) {
         buildPreview(nodes, rules, collectionName, sortBy)
     }
     val hasConflicts = preview.any { it.hasConflict }
@@ -65,12 +95,12 @@ fun BatchRenameDialog(
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(8.dp))
-                    Text("批量更名规则管道 (${nodes.size} 项)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    Text("批量更名 · 菲菲规则管道 (${nodes.size} 项)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     TextButton(onClick = { showSavePreset = true }) { Text("存为预设") }
                     IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "关闭") }
                 }
 
-                // Sort & Presets
+                // Sort & Built-in + Saved Presets
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(RenameSortBy.entries, key = { it.name }) { s ->
                         FilterChip(
@@ -79,13 +109,28 @@ fun BatchRenameDialog(
                             label = { Text("排序: ${s.displayName}") }
                         )
                     }
-                    items(presets, key = { "preset_${it.name}" }) { p ->
+                    items(builtInFfPresets, key = { "bi_${it.first}" }) { (name, presetRules) ->
                         AssistChip(
+                            onClick = { rules = presetRules },
+                            label = { Text("模板: $name") }
+                        )
+                    }
+                    items(presets, key = { "preset_${it.name}" }) { p ->
+                        InputChip(
+                            selected = false,
                             onClick = {
                                 val loaded = BatchRenamer.deserializeRules(p.rulesJson)
                                 if (loaded.isNotEmpty()) rules = loaded
                             },
-                            label = { Text("预设: ${p.name}") }
+                            label = { Text("预设: ${p.name}") },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { onDeletePreset(p.name) },
+                                    modifier = Modifier.size(16.dp)
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "删除预设", modifier = Modifier.size(12.dp))
+                                }
+                            }
                         )
                     }
                 }
@@ -101,7 +146,7 @@ fun BatchRenameDialog(
                                     replace = ""
                                 )
                             },
-                            label = { Text("+ 查找/删段") }
+                            label = { Text("+ 查找/替换/删段") }
                         )
                     }
                     item(key = "add_affix") {
@@ -113,7 +158,7 @@ fun BatchRenameDialog(
                                     suffix = ""
                                 )
                             },
-                            label = { Text("+ 前后缀/插入") }
+                            label = { Text("+ 前后缀/指定位置插入") }
                         )
                     }
                     item(key = "add_seq") {
@@ -123,7 +168,7 @@ fun BatchRenameDialog(
                                     id = UUID.randomUUID().toString().take(6)
                                 )
                             },
-                            label = { Text("+ 序号补零") }
+                            label = { Text("+ 序号/步长/补零") }
                         )
                     }
                     item(key = "add_tpl") {
@@ -134,7 +179,7 @@ fun BatchRenameDialog(
                                     pattern = "{CollectionName}_{Index}"
                                 )
                             },
-                            label = { Text("+ EXIF/ID3 模板") }
+                            label = { Text("+ EXIF/ID3/合集模板") }
                         )
                     }
                     item(key = "add_case") {
@@ -144,14 +189,14 @@ fun BatchRenameDialog(
                                     id = UUID.randomUUID().toString().take(6)
                                 )
                             },
-                            label = { Text("+ 大小写/后缀") }
+                            label = { Text("+ 大小写/扩展名") }
                         )
                     }
                 }
 
                 // Ordered Rules Stack
                 LazyColumn(
-                    modifier = Modifier.heightIn(max = 220.dp),
+                    modifier = Modifier.heightIn(max = 240.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     itemsIndexed(rules, key = { _, r -> r.id }) { idx, rule ->
@@ -182,7 +227,7 @@ fun BatchRenameDialog(
                 }
 
                 HorizontalDivider()
-                Text("实时预览（自动同步合集成员关系，拦截重名/非法字符）", style = MaterialTheme.typography.labelMedium)
+                Text("实时对比预览（自动拦截重名/非法字符，同步更新合集）", style = MaterialTheme.typography.labelMedium)
 
                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     items(preview, key = { it.originalPath }) { item ->
@@ -284,9 +329,9 @@ private fun RuleEditorCard(
                 )
                 Text(
                     when (rule) {
-                        is RenameRule.FindReplace -> "查找替换 / 位置删段"
-                        is RenameRule.InsertAffix -> "前后缀 / 位置插入"
-                        is RenameRule.SequenceNumber -> "序号补零"
+                        is RenameRule.FindReplace -> "查找替换 / 通配正则 / 位置删段"
+                        is RenameRule.InsertAffix -> "前后缀 / 指定位置插入"
+                        is RenameRule.SequenceNumber -> "序列化编号"
                         is RenameRule.CaseAndExt -> "大小写与扩展名"
                         is RenameRule.TemplateVars -> "变量模板 (EXIF/ID3/合集)"
                     },
@@ -319,7 +364,36 @@ private fun RuleEditorCard(
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
-                        FilterChip(selected = rule.useRegex, onClick = { onUpdate(rule.copy(useRegex = !rule.useRegex)) }, label = { Text("正则") })
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = rule.deleteFromEnd,
+                                onClick = { onUpdate(rule.copy(deleteFromEnd = !rule.deleteFromEnd)) },
+                                label = { Text(if (rule.deleteFromEnd) "从右往左删" else "从左往右删") }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = rule.ignoreCase,
+                                onClick = { onUpdate(rule.copy(ignoreCase = !rule.ignoreCase)) },
+                                label = { Text("忽略大小写") }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = rule.useWildcard,
+                                onClick = { onUpdate(rule.copy(useWildcard = !rule.useWildcard, useRegex = false)) },
+                                label = { Text("通配符 *?") }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = rule.useRegex,
+                                onClick = { onUpdate(rule.copy(useRegex = !rule.useRegex, useWildcard = false)) },
+                                label = { Text("正则") }
+                            )
+                        }
                     }
                 }
                 is RenameRule.InsertAffix -> {
@@ -327,12 +401,32 @@ private fun RuleEditorCard(
                         OutlinedTextField(value = rule.prefix, onValueChange = { onUpdate(rule.copy(prefix = it)) }, label = { Text("前缀") }, singleLine = true, modifier = Modifier.weight(1f))
                         OutlinedTextField(value = rule.suffix, onValueChange = { onUpdate(rule.copy(suffix = it)) }, label = { Text("后缀") }, singleLine = true, modifier = Modifier.weight(1f))
                     }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = rule.insertOffset?.toString() ?: "",
+                            onValueChange = { onUpdate(rule.copy(insertOffset = it.toIntOrNull())) },
+                            label = { Text("在第N字后插入") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = rule.insertText,
+                            onValueChange = { onUpdate(rule.copy(insertText = it)) },
+                            label = { Text("插入文本") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
                 is RenameRule.SequenceNumber -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(value = rule.start.toString(), onValueChange = { onUpdate(rule.copy(start = it.toIntOrNull() ?: 1)) }, label = { Text("起始") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = rule.step.toString(), onValueChange = { onUpdate(rule.copy(step = (it.toIntOrNull() ?: 1).coerceAtLeast(1))) }, label = { Text("步长") }, singleLine = true, modifier = Modifier.weight(1f))
                         OutlinedTextField(value = rule.padding.toString(), onValueChange = { onUpdate(rule.copy(padding = it.toIntOrNull() ?: 3)) }, label = { Text("位数") }, singleLine = true, modifier = Modifier.weight(1f))
-                        FilterChip(selected = rule.atStart, onClick = { onUpdate(rule.copy(atStart = !rule.atStart)) }, label = { Text(if (rule.atStart) "前置" else "后置") })
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(value = rule.separator, onValueChange = { onUpdate(rule.copy(separator = it)) }, label = { Text("分隔符") }, singleLine = true, modifier = Modifier.weight(1f))
+                        FilterChip(selected = rule.atStart, onClick = { onUpdate(rule.copy(atStart = !rule.atStart)) }, label = { Text(if (rule.atStart) "编号前置" else "编号后置") })
                     }
                 }
                 is RenameRule.TemplateVars -> {
@@ -344,25 +438,33 @@ private fun RuleEditorCard(
                         modifier = Modifier.fillMaxWidth()
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val vars = listOf("{CollectionName}", "{Index}", "{Date}", "{Name}", "{EXIF:DateTaken}", "{EXIF:Model}", "{ID3:Artist}", "{ID3:Title}", "{ID3:Track}")
+                        val vars = listOf("{CollectionName}", "{ParentDir}", "{Index}", "{Date}", "{Name}", "{EXIF:DateTaken}", "{EXIF:Model}", "{ID3:Artist}", "{ID3:Album}", "{ID3:Title}", "{ID3:Track}")
                         items(vars, key = { it }) { v ->
                             AssistChip(onClick = { onUpdate(rule.copy(pattern = rule.pattern + v)) }, label = { Text(v, fontFamily = MonoFontFamily) })
                         }
                     }
                 }
                 is RenameRule.CaseAndExt -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CaseMode.entries.forEach { m ->
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        items(CaseMode.entries, key = { it.name }) { m ->
                             FilterChip(selected = rule.caseMode == m, onClick = { onUpdate(rule.copy(caseMode = m)) }, label = { Text(m.label) })
                         }
                     }
-                    OutlinedTextField(
-                        value = rule.newExtension ?: "",
-                        onValueChange = { onUpdate(rule.copy(newExtension = it.ifBlank { null })) },
-                        label = { Text("修改扩展名 (如 jpg，留空不变)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = rule.newExtension ?: "",
+                            onValueChange = { onUpdate(rule.copy(newExtension = it.ifBlank { null }, removeExtension = false)) },
+                            label = { Text("修改扩展名 (如 jpg)") },
+                            singleLine = true,
+                            enabled = !rule.removeExtension,
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = rule.removeExtension,
+                            onClick = { onUpdate(rule.copy(removeExtension = !rule.removeExtension)) },
+                            label = { Text("移除扩展名") }
+                        )
+                    }
                 }
             }
         }

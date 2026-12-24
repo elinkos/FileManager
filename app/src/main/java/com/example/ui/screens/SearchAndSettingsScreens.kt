@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -25,6 +26,7 @@ import com.example.core.model.ConflictPolicy
 import com.example.core.model.OrganizePlanStatus
 import com.example.core.model.VerificationLevel
 import com.example.ui.MainViewModel
+import com.example.ui.components.ClickablePathRow
 import com.example.ui.components.CollectionTypeBadge
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.SemanticDanger
@@ -33,12 +35,13 @@ import com.example.ui.theme.SemanticDanger
 fun SearchScreen(
     vm: MainViewModel,
     onBack: () -> Unit,
-    onOpenCollection: (Long) -> Unit
+    onOpenCollection: (Long) -> Unit,
+    onOpenFolder: (String) -> Unit = {}
 ) {
     var queryText by remember { mutableStateOf("") }
     val results by vm.searchResults.collectAsState()
 
-    val quickChips = listOf("type:image", "type:video", "type:audio", "type:archive", "size:>10MB", "hidden:true")
+    val quickChips = listOf("type:image", "type:video", "type:project", "type:apk", "type:archive", "size:>10MB", "hidden:true")
 
     Column(modifier = Modifier.fillMaxSize()) {
         Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
@@ -118,12 +121,24 @@ fun SearchScreen(
                 if (results.unclassifiedFiles.isNotEmpty()) {
                     item(key = "loose_hdr") { Text("未归类散落文件", style = MaterialTheme.typography.titleSmall) }
                     items(results.unclassifiedFiles, key = { "file_${it.id}" }) { f ->
-                        ListItem(
-                            headlineContent = { Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            supportingContent = { Text(f.path, fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            trailingContent = { Text(HashUtils.formatSize(f.size), fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { vm.openFileIndexNode(f) }
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(f.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(HashUtils.formatSize(f.size), fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall)
+                                }
+                                ClickablePathRow(
+                                    path = f.path,
+                                    isDirectory = f.isDirectory,
+                                    onOpenPath = onOpenFolder
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -138,6 +153,7 @@ fun SettingsAndToolsScreen(
     onRequestAllFilesAccess: () -> Unit,
     onRequestSafTree: () -> Unit,
     onImportBackupPicker: () -> Unit,
+    onOpenFolder: (String) -> Unit = {},
     onBack: () -> Unit
 ) {
     val prefs by vm.prefs.collectAsState()
@@ -378,7 +394,13 @@ fun SettingsAndToolsScreen(
                                             Text(entry.trashType.displayName, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
                                         }
                                     }
-                                    Text("${HashUtils.formatSize(entry.size)} · 原路径: ${entry.originalPath}", fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${HashUtils.formatSize(entry.size)}", style = MaterialTheme.typography.labelSmall)
+                                    ClickablePathRow(
+                                        path = entry.originalPath,
+                                        isDirectory = false,
+                                        prefixLabel = "原位置: ",
+                                        onOpenPath = onOpenFolder
+                                    )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(onClick = { vm.restoreTrash(entry, ConflictPolicy.KEEP_BOTH) }, modifier = Modifier.weight(1f)) { Text("恢复") }
                                         OutlinedButton(onClick = { vm.deleteTrashForever(entry) }, colors = ButtonDefaults.outlinedButtonColors(contentColor = SemanticDanger), modifier = Modifier.weight(1f)) { Text("彻底删除") }

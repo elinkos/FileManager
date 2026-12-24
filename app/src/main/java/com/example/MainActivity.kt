@@ -235,10 +235,10 @@ private fun FolioVaultRoot(
                         icon = {
                             Icon(
                                 if (currentRoute == Routes.AUDIT) Icons.Filled.PieChart else Icons.Outlined.PieChart,
-                                contentDescription = "查账"
+                                contentDescription = "空间"
                             )
                         },
-                        label = { Text("查账") },
+                        label = { Text("空间") },
                         modifier = Modifier.testTag("nav_audit")
                     )
                     NavigationBarItem(
@@ -290,7 +290,13 @@ private fun FolioVaultRoot(
                     )
                 }
                 composable(Routes.AUDIT) {
-                    AuditScreen(vm = vm)
+                    AuditScreen(
+                        vm = vm,
+                        onJumpToFolder = { path ->
+                            vm.navigateTo(FileRef(BackendType.LOCAL, path), inSecondary = false)
+                            navController.navigate(Routes.FILES) { launchSingleTop = true }
+                        }
+                    )
                 }
                 composable(Routes.TRANSFER) {
                     TransferScreen(
@@ -316,6 +322,10 @@ private fun FolioVaultRoot(
                             navController.navigate(Routes.COLLECTIONS) {
                                 popUpTo(Routes.COLLECTIONS) { inclusive = true }
                             }
+                        },
+                        onOpenFolder = { path ->
+                            vm.navigateTo(FileRef(BackendType.LOCAL, path), inSecondary = false)
+                            navController.navigate(Routes.FILES) { launchSingleTop = true }
                         }
                     )
                 }
@@ -346,6 +356,10 @@ private fun FolioVaultRoot(
                         },
                         onRequestSafTree = { safTreeLauncher.launch(null) },
                         onImportBackupPicker = { backupPickerLauncher.launch(arrayOf("application/json", "*/*")) },
+                        onOpenFolder = { path ->
+                            vm.navigateTo(FileRef(BackendType.LOCAL, path), inSecondary = false)
+                            navController.navigate(Routes.FILES) { launchSingleTop = true }
+                        },
                         onBack = { navController.popBackStack() }
                     )
                 }
@@ -362,6 +376,10 @@ private fun FolioVaultRoot(
             savedPasswords = archivePasswords,
             onDismiss = vm::closePreview,
             onOpenExternal = vm::openExternal,
+            onOpenFolder = { path ->
+                vm.navigateTo(FileRef(BackendType.LOCAL, path), inSecondary = false)
+                navController.navigate(Routes.FILES) { launchSingleTop = true }
+            },
             onComputeHashes = vm::computeNodeHashes,
             onSaveText = vm::saveSmallTextFile,
             onReloadArchiveCharset = vm::reloadArchiveCharset,

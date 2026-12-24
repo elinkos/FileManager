@@ -79,8 +79,8 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Build release APK
-        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+      - name: Run unit tests & build release APK
+        run: ./gradlew :app:testReleaseUnitTest :app:assembleRelease --no-daemon --stacktrace
 
       - name: Rename release APK
         run: |

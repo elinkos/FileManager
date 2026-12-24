@@ -180,5 +180,28 @@ class CoreEngineTests {
         assertEquals(1, extractRes.extractedCount)
         assertEquals("vault content", File(hitOut, "protected/note.txt").readText())
     }
+
+    @Test
+    fun collectionResolver_recognizesGodotAndCodeProjects() = runTest {
+        val resolver = CollectionResolver(MetadataSampler(), ArchiveManager())
+        val godotDir = tmp.newFolder("MyGodotGame")
+        val fProject = File(godotDir, "project.godot").apply { writeText("config_version=5") }
+        val fScene = File(godotDir, "main.tscn").apply { writeText("[gd_scene format=3]") }
+        val fScript = File(godotDir, "player.gd").apply { writeText("extends Node2D") }
+        val subScenes = File(godotDir, "scenes").apply { mkdirs() }
+
+        val res = resolver.evaluateFolder(
+            dir = godotDir,
+            directFiles = listOf(fProject, fScene, fScript),
+            directSubdirs = listOf(subScenes),
+            memories = emptyList(),
+            confirmThreshold = 0.80f,
+            pendingThreshold = 0.55f
+        )
+        assertNotNull(res)
+        assertEquals(CollectionType.PROJECT, res!!.type)
+        assertEquals(CollectionStatus.CONFIRMED, res.status)
+        assertTrue(res.extraTags.contains("Godot"))
+    }
 }
 
