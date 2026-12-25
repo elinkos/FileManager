@@ -30,7 +30,8 @@ private data class MediaMetaCache(
     val id3Title: String = "",
     val id3Track: String = "",
     val id3Year: String = "",
-    val md5Prefix: String = ""
+    val md5Prefix: String = "",
+    val realExtension: String = ""
 )
 
 class BatchRenamer(
@@ -48,8 +49,8 @@ class BatchRenamer(
         metaCache.clear()
     }
 
-    suspend fun preloadMeta(nodes: List<FileNode>, needMd5: Boolean = false) = withContext(IoDispatchers.scan) {
-        nodes.forEach { readCachedMeta(it, needMd5) }
+    suspend fun preloadMeta(nodes: List<FileNode>, needMd5: Boolean = false, needMagicExt: Boolean = false) = withContext(IoDispatchers.scan) {
+        nodes.forEach { readCachedMeta(it, needMd5, needMagicExt) }
     }
 
     fun buildPreview(
@@ -60,7 +61,8 @@ class BatchRenamer(
     ): List<RenamePreviewItem> {
         val enabledRules = rules.filter { it.enabled }
         val needsMd5 = enabledRules.any { it is RenameRule.TemplateVars && it.pattern.contains("{MD5:") }
-        val needsMeta = sortBy == RenameSortBy.EXIF_DATE_TAKEN || enabledRules.any {
+        val needsMagicExt = enabledRules.any { it is RenameRule.CaseAndExt && it.detectRealExtension }
+        val needsMeta = needsMagicExt || sortBy == RenameSortBy.EXIF_DATE_TAKEN || enabledRules.any {
             it is RenameRule.TemplateVars && (it.pattern.contains("{EXIF:") || it.pattern.contains("{ID3:") || it.pattern.contains("{MD5:"))
         }
 
@@ -78,7 +80,7 @@ class BatchRenamer(
         val rawTargets = orderedNodes.mapIndexed { idx, node ->
             var nameNoExt = if (node.isDirectory) node.name else node.name.substringBeforeLast('.', node.name)
             var ext = if (node.isDirectory || !node.name.contains('.')) "" else ".${node.name.substringAfterLast('.')}"
-            val meta = if (needsMeta) readCachedMeta(node, needsMd5) else null
+            val meta = if (needsMeta) readCachedMeta(node, needsMd5, needsMagicExt) else null
 
             for (rule in enabledRules) {
                 when (rule) {
@@ -190,6 +192,9 @@ class BatchRenamer(
                             if (rule.removeExtension) {
                                 ext = ""
                             } else {
+                                if (rule.detectRealExtension && meta != null && meta.realExtension.isNotEmpty()) {
+                                    extBody = meta.realExtension
+                                }
                                 if (rule.extReplaceFind.isNotEmpty()) {
                                     extBody = extBody.replace(rule.extReplaceFind, rule.extReplaceWith, ignoreCase = true)
                                 }
@@ -283,10 +288,10 @@ class BatchRenamer(
         }
     }
 
-    private fun readCachedMeta(node: FileNode, needMd5: Boolean = false): MediaMetaCache {
+    private fun readCachedMeta(node: FileNode, needMd5: Boolean = false, needMagicExt: Boolean = false): MediaMetaCache {
         if (node.isDirectory || node.ref.backendType != BackendType.LOCAL) return MediaMetaCache()
         val cached = metaCache[node.ref.path]
-        if (cached != null && (!needMd5 || cached.md5Prefix.isNotEmpty())) return cached
+        if (cached != null && (!needMd5 || cached.md5Prefix.isNotEmpty()) && (!needMagicExt || cached.realExtension.isNotEmpty())) return cached
         val file = File(node.ref.path)
         if (!file.exists()) return MediaMetaCache()
         var exifDate = cached?.exifDate ?: ""
@@ -300,6 +305,7 @@ class BatchRenamer(
         var track = cached?.id3Track ?: ""
         var year = cached?.id3Year ?: ""
         var md5 = cached?.md5Prefix ?: ""
+        var realExt = cached?.realExtension ?: ""
 
         if (cached == null) {
             if (MetadataSampler.isImage(file.name)) {
@@ -341,9 +347,73 @@ class BatchRenamer(
                 file.inputStream().buffered().use { HashUtils.streamDigest(it, "MD5").take(8) }
             }.getOrDefault("")
         }
-        val result = MediaMetaCache(exifDate, exifModel, exifWidth, exifHeight, exifTs, artist, album, title, track, year, md5)
+        if (needMagicExt && realExt.isEmpty()) {
+            realExt = detectRealExtension(file).orEmpty()
+        }
+        val result = MediaMetaCache(exifDate, exifModel, exifWidth, exifHeight, exifTs, artist, album, title, track, year, md5, realExt)
         metaCache[node.ref.path] = result
         return result
+    }
+
+    fun detectRealExtension(file: File): String? {
+        if (!file.isFile || file.length() < 4) return null
+        return runCatching {
+            val header = ByteArray(32)
+            val read = file.inputStream().use { it.read(header) }
+            if (read < 4) return null
+            val b0 = header[0].toInt() and 0xFF
+            val b1 = header[1].toInt() and 0xFF
+            val b2 = header[2].toInt() and 0xFF
+            val b3 = header[3].toInt() and 0xFF
+            val ascii4 = String(header, 0, minOf(4, read), Charsets.ISO_8859_1)
+            val ascii12 = String(header, 0, minOf(12, read), Charsets.ISO_8859_1)
+
+            when {
+                b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF -> "jpg"
+                b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47 -> "png"
+                ascii4 == "GIF8" -> "gif"
+                ascii12.startsWith("RIFF") && read >= 12 && ascii12.substring(8, 12) == "WEBP" -> "webp"
+                ascii12.startsWith("RIFF") && read >= 12 && ascii12.substring(8, 12) == "WAVE" -> "wav"
+                b0 == 0x42 && b1 == 0x4D -> "bmp"
+                ascii4 == "%PDF" -> "pdf"
+                ascii4 == "Rar!" -> "rar"
+                b0 == 0x37 && b1 == 0x7A && b2 == 0xBC && b3 == 0xAF -> "7z"
+                b0 == 0x1F && b1 == 0x8B -> "gz"
+                b0 == 0x1A && b1 == 0x45 && b2 == 0xDF && b3 == 0xA3 -> "mkv"
+                ascii4 == "fLaC" -> "flac"
+                ascii4 == "OggS" -> "ogg"
+                ascii12.startsWith("ID3") || (b0 == 0xFF && (b1 == 0xFB || b1 == 0xF3 || b1 == 0xF2)) -> "mp3"
+                b0 == 0x4D && b1 == 0x5A -> "exe"
+                read >= 12 && ascii12.substring(4, 8) == "ftyp" -> {
+                    val brand = ascii12.substring(8, 12).lowercase()
+                    when {
+                        brand.startsWith("heic") || brand.startsWith("heix") -> "heic"
+                        brand.startsWith("avif") -> "avif"
+                        brand.startsWith("m4a") -> "m4a"
+                        brand.startsWith("qt") -> "mov"
+                        else -> "mp4"
+                    }
+                }
+                b0 == 0x50 && b1 == 0x4B && b2 == 0x03 && b3 == 0x04 -> inspectZipSubtype(file)
+                read >= 16 && String(header, 0, 15, Charsets.ISO_8859_1) == "SQLite format 3" -> "db"
+                else -> null
+            }
+        }.getOrNull()
+    }
+
+    private fun inspectZipSubtype(file: File): String {
+        return runCatching {
+            java.util.zip.ZipFile(file).use { zf ->
+                when {
+                    zf.getEntry("AndroidManifest.xml") != null -> "apk"
+                    zf.getEntry("word/document.xml") != null -> "docx"
+                    zf.getEntry("xl/workbook.xml") != null -> "xlsx"
+                    zf.getEntry("ppt/presentation.xml") != null -> "pptx"
+                    zf.getEntry("META-INF/MANIFEST.MF") != null -> "jar"
+                    else -> "zip"
+                }
+            }
+        }.getOrDefault("zip")
     }
 
     suspend fun applyBatchTimestamp(nodes: List<FileNode>, targetEpochMs: Long? = null, syncFromExif: Boolean = false): Result<Int> =
@@ -618,6 +688,7 @@ class BatchRenamer(
                             put("extCaseMode", r.extCaseMode.name)
                             put("extFind", r.extReplaceFind)
                             put("extWith", r.extReplaceWith)
+                            put("detectRealExt", r.detectRealExtension)
                         }
                         is RenameRule.TemplateVars -> {
                             put("kind", "TemplateVars")
@@ -695,7 +766,8 @@ class BatchRenamer(
                             removeExtension = o.optBoolean("removeExt", false),
                             extCaseMode = runCatching { CaseMode.valueOf(o.optString("extCaseMode", "UNCHANGED")) }.getOrDefault(CaseMode.UNCHANGED),
                             extReplaceFind = o.optString("extFind", ""),
-                            extReplaceWith = o.optString("extWith", "")
+                            extReplaceWith = o.optString("extWith", ""),
+                            detectRealExtension = o.optBoolean("detectRealExt", false)
                         )
                         "TemplateVars" -> RenameRule.TemplateVars(
                             id = id,

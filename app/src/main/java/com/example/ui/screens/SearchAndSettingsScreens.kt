@@ -176,21 +176,66 @@ fun SettingsAndToolsScreen(
         Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回") }
-                Text("设置、密码本与计划中心", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                Text("设置与工具", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             }
         }
 
         ScrollableTabRow(selectedTabIndex = subView, edgePadding = 8.dp) {
             Tab(selected = subView == 0, onClick = { subView = 0 }, text = { Text("设置") })
-            Tab(selected = subView == 1, onClick = { subView = 1 }, text = { Text("密码本(${archivePasswords.size})") })
-            Tab(selected = subView == 2, onClick = { subView = 2 }, text = { Text("回收站(${trashEntries.size})") })
-            Tab(selected = subView == 3, onClick = { subView = 3 }, text = { Text("任务(${tasks.count { it.isRunning }})") })
-            Tab(selected = subView == 4, onClick = { subView = 4 }, text = { Text("整理计划(${plans.size})") })
-            Tab(selected = subView == 5, onClick = { subView = 5 }, text = { Text("记忆(${memories.size})") })
+            Tab(selected = subView == 1, onClick = { subView = 1 }, text = { Text("密码本") })
+            Tab(selected = subView == 2, onClick = { subView = 2 }, text = { Text("回收站 ${trashEntries.size}") })
+            Tab(selected = subView == 3, onClick = { subView = 3 }, text = { Text("任务 ${tasks.count { it.isRunning }}") })
+            Tab(selected = subView == 4, onClick = { subView = 4 }, text = { Text("计划 ${plans.size}") })
+            Tab(selected = subView == 5, onClick = { subView = 5 }, text = { Text("记忆 ${memories.size}") })
         }
 
         when (subView) {
             0 -> LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.weight(1f)) {
+                item(key = "collection_toggle") {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("合集功能", style = MaterialTheme.typography.titleMedium)
+                                    Text("关闭后仅保留纯文件管理模式", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Switch(
+                                    checked = prefs.collectionsEnabled,
+                                    onCheckedChange = { vm.setCollectionsEnabled(it) },
+                                    modifier = Modifier.testTag("settings_collections_switch")
+                                )
+                            }
+                            if (prefs.collectionsEnabled) {
+                                HorizontalDivider()
+                                Text("合集扫描范围", style = MaterialTheme.typography.labelLarge)
+                                val candidates = listOf(
+                                    "/storage/emulated/0/Download" to "Download",
+                                    "/storage/emulated/0/Documents" to "Documents",
+                                    "/storage/emulated/0/Pictures" to "Pictures",
+                                    "/storage/emulated/0/Movies" to "Movies",
+                                    "/storage/emulated/0/Music" to "Music"
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(candidates, key = { it.first }) { (p, label) ->
+                                        val selected = p in prefs.collectionScanRoots
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = { vm.toggleCollectionScanRoot(p) },
+                                            border = FilterChipDefaults.filterChipBorder(enabled = true, selected = selected),
+                                            leadingIcon = if (selected) { { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(15.dp)) } } else null,
+                                            label = { Text(label) }
+                                        )
+                                    }
+                                }
+                                Text(
+                                    if (prefs.collectionScanRoots.isEmpty()) "未勾选则扫描全盘" else "已限定 ${prefs.collectionScanRoots.size} 个目录",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
                 item(key = "perm") {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

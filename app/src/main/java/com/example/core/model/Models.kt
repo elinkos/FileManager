@@ -162,7 +162,8 @@ sealed interface RenameRule {
         val removeExtension: Boolean = false,
         val extCaseMode: CaseMode = CaseMode.UNCHANGED,
         val extReplaceFind: String = "",
-        val extReplaceWith: String = ""
+        val extReplaceWith: String = "",
+        val detectRealExtension: Boolean = false
     ) : RenameRule
 
     data class TemplateVars(

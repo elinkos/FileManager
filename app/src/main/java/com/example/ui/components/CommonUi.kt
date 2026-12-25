@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -318,6 +319,30 @@ fun ClickablePathRow(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun BorderedToggleIconButton(
+    checked: Boolean,
+    onClick: () -> Unit,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    modifier: Modifier = Modifier
+) {
+    val borderColor = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+    val bgColor = if (checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+    val fgColor = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = bgColor,
+        border = BorderStroke(if (checked) 1.5.dp else 1.dp, borderColor),
+        modifier = modifier.size(38.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = contentDescription, tint = fgColor, modifier = Modifier.size(19.dp))
         }
     }
 }
@@ -680,119 +705,162 @@ private fun ArchivePreviewContent(
     var autoRegisterCollection by remember { mutableStateOf(true) }
     var trashSourceAfter by remember { mutableStateOf(false) }
 
-    Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+    Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Header
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Default.FolderZip, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.FolderZip, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(node.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val statusHint = buildString {
-                    append("共 ${entries.size} 个条目")
-                    if (state.isEncrypted) append(" · 已加密")
-                    if (state.isSplitArchive) append(" · 分卷压缩")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${entries.size} 项", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (state.isEncrypted) {
+                        Surface(color = SemanticWarning.copy(alpha = 0.16f), shape = RoundedCornerShape(4.dp)) {
+                            Text("加密", color = SemanticWarning, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                        }
+                    }
+                    if (state.isSplitArchive) {
+                        Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(4.dp)) {
+                            Text("分卷", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                        }
+                    }
                 }
-                Text(statusHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            FilterChip(
-                selected = charset == "GBK",
+            OutlinedButton(
                 onClick = { onReloadCharset(node, if (charset == "UTF-8") "GBK" else "UTF-8") },
-                label = { Text(charset) }
-            )
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.height(34.dp)
+            ) {
+                Text(charset, fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall)
+            }
+            Spacer(Modifier.width(4.dp))
             IconButton(onClick = onDismiss) {
                 Icon(Icons.Default.Close, contentDescription = "关闭")
             }
         }
 
-        if (state.isEncrypted) {
-            Spacer(Modifier.height(6.dp))
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("解压密码（AES/标准加密）") },
-                singleLine = true,
-                visualTransformation = if (showPwPlain) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { showPwPlain = !showPwPlain }) {
-                        Icon(
-                            if (showPwPlain) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = "切换显示密码"
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().testTag("archive_password_input")
-            )
-            if (savedPasswords.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    item(key = "auto_try") {
-                        FilledTonalButton(
-                            onClick = {
-                                onExtractSmart(node, charset, null, autoRegisterCollection, trashSourceAfter, true, null)
-                            },
-                            modifier = Modifier.testTag("auto_try_password_vault_btn")
-                        ) {
-                            Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("密码本自动试密 (${savedPasswords.size})")
+        // Clean Extract Controls Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (state.isEncrypted) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("解压密码") },
+                        singleLine = true,
+                        visualTransformation = if (showPwPlain) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPwPlain = !showPwPlain }) {
+                                Icon(
+                                    if (showPwPlain) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = "显示或隐藏密码"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("archive_password_input")
+                    )
+                    if (savedPasswords.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            item(key = "auto_try") {
+                                FilledTonalButton(
+                                    onClick = {
+                                        onExtractSmart(node, charset, null, autoRegisterCollection, trashSourceAfter, true, null)
+                                    },
+                                    modifier = Modifier.testTag("auto_try_password_vault_btn")
+                                ) {
+                                    Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("密码本试密")
+                                }
+                            }
+                            items(savedPasswords.take(8), key = { it.id }) { pw ->
+                                OutlinedButton(
+                                    onClick = { password = pw.password },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(34.dp)
+                                ) {
+                                    Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(pw.label, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
                     }
-                    items(savedPasswords.take(8), key = { it.id }) { pw ->
-                        AssistChip(
-                            onClick = { password = pw.password },
-                            label = { Text(pw.label, maxLines = 1) },
-                            leadingIcon = { Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                        )
+                    if (password.isNotEmpty() && savedPasswords.none { it.password == password }) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Checkbox(checked = rememberNewPw, onCheckedChange = { rememberNewPw = it })
+                            Text("记住密码", style = MaterialTheme.typography.bodySmall)
+                            if (rememberNewPw) {
+                                Spacer(Modifier.width(8.dp))
+                                OutlinedTextField(
+                                    value = newPwLabel,
+                                    onValueChange = { newPwLabel = it },
+                                    placeholder = { Text("备注名") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
                 }
-            }
-            if (password.isNotEmpty() && savedPasswords.none { it.password == password }) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Checkbox(checked = rememberNewPw, onCheckedChange = { rememberNewPw = it })
-                    Text("解压后记住至密码本", style = MaterialTheme.typography.bodySmall)
-                    if (rememberNewPw) {
-                        Spacer(Modifier.width(8.dp))
-                        OutlinedTextField(
-                            value = newPwLabel,
-                            onValueChange = { newPwLabel = it },
-                            placeholder = { Text("备注(如来源组)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilterChip(
+                        selected = autoRegisterCollection,
+                        onClick = { autoRegisterCollection = !autoRegisterCollection },
+                        border = FilterChipDefaults.filterChipBorder(enabled = true, selected = autoRegisterCollection),
+                        leadingIcon = if (autoRegisterCollection) {
+                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else null,
+                        label = { Text("建为合集") }
+                    )
+                    FilterChip(
+                        selected = trashSourceAfter,
+                        onClick = { trashSourceAfter = !trashSourceAfter },
+                        border = FilterChipDefaults.filterChipBorder(enabled = true, selected = trashSourceAfter),
+                        leadingIcon = if (trashSourceAfter) {
+                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else null,
+                        label = { Text("原包入回收站") }
+                    )
+                }
+
+                Button(
+                    onClick = {
+                        val saveLabel = if (password.isNotEmpty() && rememberNewPw && savedPasswords.none { it.password == password }) {
+                            newPwLabel.ifBlank { node.name.substringBeforeLast('.') }
+                        } else null
+                        onExtractSmart(
+                            node,
+                            charset,
+                            password.takeIf { it.isNotEmpty() },
+                            autoRegisterCollection,
+                            trashSourceAfter,
+                            false,
+                            saveLabel
                         )
-                    }
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("smart_extract_button")
+                ) {
+                    Icon(Icons.Default.Unarchive, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("智能解压")
                 }
             }
         }
 
-        Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-            Checkbox(checked = autoRegisterCollection, onCheckedChange = { autoRegisterCollection = it })
-            Text("解压后自动注册为合集", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-            Checkbox(checked = trashSourceAfter, onCheckedChange = { trashSourceAfter = it })
-            Text("原包移入回收站", style = MaterialTheme.typography.bodySmall)
-        }
-
-        Button(
-            onClick = {
-                val saveLabel = if (password.isNotEmpty() && rememberNewPw && savedPasswords.none { it.password == password }) {
-                    newPwLabel.ifBlank { node.name.substringBeforeLast('.') }
-                } else null
-                onExtractSmart(
-                    node,
-                    charset,
-                    password.takeIf { it.isNotEmpty() },
-                    autoRegisterCollection,
-                    trashSourceAfter,
-                    false,
-                    saveLabel
-                )
-            },
-            modifier = Modifier.fillMaxWidth().testTag("smart_extract_button")
-        ) {
-            Icon(Icons.Default.Unarchive, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("智能解压（防散落 + Zip Slip 校验）")
-        }
-        Spacer(Modifier.height(8.dp))
+        Text("压缩包内容", style = MaterialTheme.typography.titleSmall)
         LazyColumn(modifier = Modifier.weight(1f)) {
             itemsIndexed(entries.take(300), key = { _, e -> e.path }) { _, entry ->
                 ListItem(

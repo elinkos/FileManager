@@ -122,11 +122,14 @@ fun CollectionsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(
+                FilledTonalButton(
                     onClick = { vm.startFullScan() },
-                    modifier = Modifier.testTag("scan_collections_button")
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(36.dp).testTag("scan_collections_button")
                 ) {
-                    Icon(Icons.Default.Radar, contentDescription = "扫描并识别合集")
+                    Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("扫描", style = MaterialTheme.typography.labelLarge)
                 }
                 IconButton(
                     onClick = onOpenSearch,
@@ -142,7 +145,7 @@ fun CollectionsScreen(
                     }
                 ) {
                     IconButton(onClick = onOpenTasks, modifier = Modifier.testTag("open_tasks_button")) {
-                        Icon(Icons.Default.Sync, contentDescription = "任务中心")
+                        Icon(Icons.Default.PendingActions, contentDescription = "任务队列")
                     }
                 }
                 IconButton(onClick = onOpenSettings, modifier = Modifier.testTag("open_settings_button")) {

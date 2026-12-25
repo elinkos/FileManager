@@ -41,6 +41,7 @@ import com.example.core.model.*
 import com.example.core.resolver.MetadataSampler
 import com.example.ui.MainViewModel
 import com.example.ui.components.BatchRenameDialog
+import com.example.ui.components.BorderedToggleIconButton
 import com.example.ui.components.CollectionTypeBadge
 import com.example.ui.components.PathFormatter
 import com.example.ui.components.ScrollableBreadcrumbBar
@@ -162,44 +163,34 @@ fun FileBrowserScreen(
                         }
                     }
 
-                    // Standalone Batch Rename button (no third-party brand mention)
-                    IconButton(
+                    // Bordered toolbar toggles so clickable & active states are unmistakable
+                    BorderedToggleIconButton(
+                        checked = selectedNodes.isNotEmpty(),
                         onClick = {
                             val targets = if (selectedNodes.isNotEmpty()) selectedNodes
                             else currentTab?.let { tabEntries[it.id].orEmpty() }.orEmpty()
                             onOpenBatchRename(targets)
                         },
+                        icon = Icons.Default.DriveFileRenameOutline,
+                        contentDescription = "批量更名",
                         modifier = Modifier.testTag("toolbar_batch_rename_button")
-                    ) {
-                        Icon(
-                            Icons.Default.DriveFileRenameOutline,
-                            contentDescription = "批量更名",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-
-                    // Prominent Hidden Files Toggle (Requested explicitly by user)
-                    IconButton(
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    BorderedToggleIconButton(
+                        checked = prefs.showHiddenFiles,
                         onClick = { vm.toggleShowHiddenFiles() },
+                        icon = if (prefs.showHiddenFiles) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                        contentDescription = "显示隐藏文件",
                         modifier = Modifier.testTag("toggle_hidden_files_button")
-                    ) {
-                        Icon(
-                            imageVector = if (prefs.showHiddenFiles) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                            contentDescription = "显示/隐藏点开头文件",
-                            tint = if (prefs.showHiddenFiles) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    IconButton(
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    BorderedToggleIconButton(
+                        checked = dualPane,
                         onClick = { vm.toggleDualPane() },
+                        icon = Icons.Default.ViewSidebar,
+                        contentDescription = "双栏模式",
                         modifier = Modifier.testTag("toggle_dual_pane_button")
-                    ) {
-                        Icon(
-                            Icons.Default.ViewSidebar,
-                            contentDescription = "双栏模式",
-                            tint = if (dualPane) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    )
 
                     Box {
                         IconButton(onClick = { showMoreMenu = true }) {
@@ -207,7 +198,7 @@ fun FileBrowserScreen(
                         }
                         DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
                             DropdownMenuItem(
-                                text = { Text("批量更名（独立工具页）") },
+                                text = { Text("批量更名") },
                                 leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
                                 onClick = {
                                     showMoreMenu = false
@@ -217,7 +208,7 @@ fun FileBrowserScreen(
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("查找相同文件 / 对比目录") },
+                                text = { Text("查找相同文件") },
                                 leadingIcon = { Icon(Icons.Default.FileCopy, contentDescription = null) },
                                 onClick = { showMoreMenu = false; onJumpToAuditDuplicates() }
                             )
@@ -227,7 +218,7 @@ fun FileBrowserScreen(
                                 onClick = { showMoreMenu = false; showNewFolderDialog = true }
                             )
                             DropdownMenuItem(
-                                text = { Text("切换视图 (${currentTab?.viewMode?.displayName ?: "列表"})") },
+                                text = { Text("视图: ${currentTab?.viewMode?.displayName ?: "列表"}") },
                                 leadingIcon = { Icon(Icons.Default.GridView, contentDescription = null) },
                                 onClick = { showMoreMenu = false; vm.cycleViewMode() }
                             )
@@ -237,35 +228,35 @@ fun FileBrowserScreen(
                                 onClick = { showMoreMenu = false; showSortMenu = true }
                             )
                             DropdownMenuItem(
-                                text = { Text("授权 SAF 目录树 (SD卡/OTG/特定目录)") },
+                                text = { Text("授权外部目录") },
                                 leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
                                 onClick = { showMoreMenu = false; onOpenSafTreePicker() }
                             )
                             currentTab?.currentRef?.let { ref ->
                                 DropdownMenuItem(
-                                    text = { Text("本目录切换 .nomedia（防刷爆相册）") },
+                                    text = { Text("切换 .nomedia") },
                                     leadingIcon = { Icon(Icons.Default.HideImage, contentDescription = null) },
                                     onClick = { showMoreMenu = false; vm.toggleNomedia(ref) }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("固定为书签") },
+                                    text = { Text("固定书签") },
                                     leadingIcon = { Icon(Icons.Default.BookmarkAdd, contentDescription = null) },
                                     onClick = { showMoreMenu = false; vm.addBookmark(ref) }
                                 )
                             }
                             DropdownMenuItem(
-                                text = { Text("导出当前目录清单 (.txt)") },
+                                text = { Text("导出清单 TXT") },
                                 leadingIcon = { Icon(Icons.Default.Description, contentDescription = null) },
                                 onClick = { showMoreMenu = false; vm.exportDirectoryManifest(asCsv = false) }
                             )
                             DropdownMenuItem(
-                                text = { Text("导出当前目录清单 (.csv)") },
+                                text = { Text("导出清单 CSV") },
                                 leadingIcon = { Icon(Icons.Default.TableChart, contentDescription = null) },
                                 onClick = { showMoreMenu = false; vm.exportDirectoryManifest(asCsv = true) }
                             )
                             if (lastRenameBatch != null) {
                                 DropdownMenuItem(
-                                    text = { Text("撤销上次批量更名") },
+                                    text = { Text("撤销更名") },
                                     leadingIcon = { Icon(Icons.Default.Undo, contentDescription = null) },
                                     onClick = { showMoreMenu = false; vm.undoLastRename() }
                                 )
@@ -365,25 +356,33 @@ fun FileBrowserScreen(
                             modifier = Modifier.padding(horizontal = 6.dp)
                         )
                     }
-                    item { TextButton(onClick = { vm.selectAll() }) { Text("全选") } }
-                    item { TextButton(onClick = { vm.invertSelection() }) { Text("反选") } }
-                    item { TextButton(onClick = { vm.copyToClipboard(selectedNodes, false) }) { Text("复制") } }
-                    item { TextButton(onClick = { vm.copyToClipboard(selectedNodes, true) }) { Text("剪切") } }
+                    item { OutlinedButton(onClick = { vm.selectAll() }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp), modifier = Modifier.height(34.dp)) { Text("全选", style = MaterialTheme.typography.labelMedium) } }
+                    item { OutlinedButton(onClick = { vm.invertSelection() }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp), modifier = Modifier.height(34.dp)) { Text("反选", style = MaterialTheme.typography.labelMedium) } }
+                    item { OutlinedButton(onClick = { vm.copyToClipboard(selectedNodes, false) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp), modifier = Modifier.height(34.dp)) { Text("复制", style = MaterialTheme.typography.labelMedium) } }
+                    item { OutlinedButton(onClick = { vm.copyToClipboard(selectedNodes, true) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp), modifier = Modifier.height(34.dp)) { Text("剪切", style = MaterialTheme.typography.labelMedium) } }
                     item {
-                        TextButton(onClick = {
-                            onOpenBatchRename(selectedNodes)
-                            vm.clearSelection()
-                        }) { Text("批量更名") }
+                        FilledTonalButton(
+                            onClick = {
+                                onOpenBatchRename(selectedNodes)
+                                vm.clearSelection()
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) { Text("批量更名", style = MaterialTheme.typography.labelMedium) }
                     }
-                    item { TextButton(onClick = { showCompressDialog = true }) { Text("打包压缩") } }
+                    item { OutlinedButton(onClick = { showCompressDialog = true }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp), modifier = Modifier.height(34.dp)) { Text("压缩", style = MaterialTheme.typography.labelMedium) } }
                     item {
-                        TextButton(onClick = {
-                            vm.stageNodesForLocalSend(selectedNodes)
-                            vm.clearSelection()
-                            onJumpToTransfer()
-                        }) { Text("快传发送") }
+                        OutlinedButton(
+                            onClick = {
+                                vm.stageNodesForLocalSend(selectedNodes)
+                                vm.clearSelection()
+                                onJumpToTransfer()
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) { Text("快传", style = MaterialTheme.typography.labelMedium) }
                     }
-                    item { TextButton(onClick = { vm.deleteToTrash(selectedNodes) }) { Text("回收站") } }
+                    item { OutlinedButton(onClick = { vm.deleteToTrash(selectedNodes) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp), modifier = Modifier.height(34.dp)) { Text("回收站", style = MaterialTheme.typography.labelMedium) } }
                     item {
                         IconButton(onClick = { vm.clearSelection() }) {
                             Icon(Icons.Default.Close, contentDescription = "取消选择")

@@ -33,22 +33,29 @@ import java.util.UUID
 
 private val builtInRenamePresets: List<Pair<String, List<RenameRule>>> by lazy {
     listOf(
-        "001_原名" to listOf(
+        "修复真实后缀" to listOf(
+            RenameRule.CaseAndExt(id = "bi_magic", detectRealExtension = true)
+        ),
+        "应用安装包" to listOf(
+            RenameRule.TemplateVars(id = "bi_apk", pattern = "{Name}_{Date}"),
+            RenameRule.CaseAndExt(id = "bi_apk_ext", detectRealExtension = true, extCaseMode = CaseMode.LOWER)
+        ),
+        "拍摄时间" to listOf(
+            RenameRule.TemplateVars(id = "bi_exif", pattern = "{EXIF:DateTaken}_{Index}")
+        ),
+        "歌手 - 歌名" to listOf(
+            RenameRule.TemplateVars(id = "bi_id3", pattern = "{ID3:Artist} - {ID3:Title}")
+        ),
+        "序号_原名" to listOf(
             RenameRule.SequenceNumber(id = "bi_seq", start = 1, step = 1, padding = 3, atStart = true, separator = "_")
         ),
         "合集_序号" to listOf(
             RenameRule.TemplateVars(id = "bi_col", pattern = "{CollectionName}_{Index}")
         ),
-        "拍摄日期_机型" to listOf(
-            RenameRule.TemplateVars(id = "bi_exif", pattern = "{EXIF:DateTaken}_{EXIF:Model}_{Index}")
-        ),
-        "歌手 - 歌名" to listOf(
-            RenameRule.TemplateVars(id = "bi_id3", pattern = "{ID3:Artist} - {ID3:Title}")
-        ),
-        "去方括号标签" to listOf(
+        "去方括号" to listOf(
             RenameRule.FindReplace(id = "bi_brk", deleteBetweenStart = "[", deleteBetweenEnd = "]", includeDelimiters = true)
         ),
-        "全角转半角+小写" to listOf(
+        "规范小写" to listOf(
             RenameRule.CaseAndExt(id = "bi_norm", caseMode = CaseMode.LOWER, widthMode = WidthConvertMode.TO_HALF, collapseSpaces = true, extCaseMode = CaseMode.LOWER)
         )
     )
@@ -75,6 +82,7 @@ fun BatchRenameScreen(
     var recursive by remember { mutableStateOf(false) }
     var includeFolders by remember { mutableStateOf(false) }
     var extFilter by remember { mutableStateOf("") }
+    var typeFilter by remember { mutableStateOf<FileCategory?>(null) }
     var onlyShowChanged by remember { mutableStateOf(false) }
     var showSourceLoader by remember { mutableStateOf(sourceNodes.isEmpty()) }
 
@@ -99,24 +107,28 @@ fun BatchRenameScreen(
     var customTimestampInput by remember { mutableStateOf(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())) }
 
     // Filtered & checked subset of workNodes
-    val filteredNodes = remember(workNodes, checkedPaths, extFilter) {
-        val allowed = extFilter.split(',', ' ', ';')
+    val filteredNodes = remember(workNodes, checkedPaths, extFilter, typeFilter) {
+        val manualExts = extFilter.split(',', ' ', ';')
             .map { it.trim().trimStart('.').lowercase() }
             .filter { it.isNotEmpty() }
             .toSet()
+        val catExts = typeFilter?.let { com.example.core.resolver.MetadataSampler.extensionsForCategory(it).toSet() }
         workNodes.filter { n ->
-            n.ref.path in checkedPaths &&
-                (allowed.isEmpty() || n.isDirectory || n.name.substringAfterLast('.', "").lowercase() in allowed)
+            val ext = n.name.substringAfterLast('.', "").lowercase()
+            val okManual = manualExts.isEmpty() || n.isDirectory || ext in manualExts
+            val okCat = catExts == null || (!n.isDirectory && ext in catExts)
+            n.ref.path in checkedPaths && okManual && okCat
         }
     }
 
     LaunchedEffect(filteredNodes, rules) {
         val needsMd5 = rules.any { it.enabled && it is RenameRule.TemplateVars && it.pattern.contains("{MD5:") }
-        val needsMeta = sortBy == RenameSortBy.EXIF_DATE_TAKEN || rules.any {
+        val needsMagicExt = rules.any { it.enabled && it is RenameRule.CaseAndExt && it.detectRealExtension }
+        val needsMeta = needsMagicExt || sortBy == RenameSortBy.EXIF_DATE_TAKEN || rules.any {
             it.enabled && it is RenameRule.TemplateVars && (it.pattern.contains("{EXIF:") || it.pattern.contains("{ID3:") || it.pattern.contains("{MD5:"))
         }
         if (needsMeta && filteredNodes.isNotEmpty()) {
-            vm.preloadBatchRenameMeta(filteredNodes, needsMd5)
+            vm.preloadBatchRenameMeta(filteredNodes, needsMd5, needsMagicExt)
             metaVersion++
         }
     }
@@ -221,23 +233,49 @@ fun BatchRenameScreen(
             }
         }
 
+        // One-tap File Type Filter + Built-in & Saved Presets
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            item(key = "cat_all") {
+                FilterChip(
+                    selected = typeFilter == null,
+                    onClick = { typeFilter = null },
+                    border = FilterChipDefaults.filterChipBorder(enabled = true, selected = typeFilter == null),
+                    label = { Text("全部") }
+                )
+            }
+            items(FileCategory.entries, key = { "cat_${it.name}" }) { cat ->
+                val sel = typeFilter == cat
+                FilterChip(
+                    selected = sel,
+                    onClick = { typeFilter = if (sel) null else cat },
+                    border = FilterChipDefaults.filterChipBorder(enabled = true, selected = sel),
+                    label = { Text(if (cat == FileCategory.APKS) "应用安装包" else cat.displayName) }
+                )
+            }
+        }
+
         // Built-in & Saved Presets + Sort Bar
         LazyRow(
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             items(RenameSortBy.entries, key = { "sort_${it.name}" }) { s ->
                 FilterChip(
                     selected = sortBy == s,
                     onClick = { sortBy = s },
-                    label = { Text("序:${s.displayName}") }
+                    border = FilterChipDefaults.filterChipBorder(enabled = true, selected = sortBy == s),
+                    label = { Text(s.displayName) }
                 )
             }
             items(builtInRenamePresets, key = { "bi_${it.first}" }) { (name, presetRules) ->
-                AssistChip(
+                OutlinedButton(
                     onClick = { rules = presetRules },
-                    label = { Text(name) }
-                )
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(32.dp)
+                ) { Text(name, style = MaterialTheme.typography.labelSmall) }
             }
             items(presets, key = { "user_${it.name}" }) { p ->
                 InputChip(
@@ -261,11 +299,21 @@ fun BatchRenameScreen(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
         ) {
-            Text("实时预览列表（原名 → 新名）", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-            TextButton(onClick = {
-                checkedPaths = if (checkedPaths.size == workNodes.size) emptySet() else workNodes.map { it.ref.path }.toSet()
-            }) { Text(if (checkedPaths.size == workNodes.size) "全不选" else "全选") }
-            FilterChip(selected = onlyShowChanged, onClick = { onlyShowChanged = !onlyShowChanged }, label = { Text("仅看变更") })
+            Text("预览", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+            OutlinedButton(
+                onClick = {
+                    checkedPaths = if (checkedPaths.size == workNodes.size) emptySet() else workNodes.map { it.ref.path }.toSet()
+                },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                modifier = Modifier.height(30.dp)
+            ) { Text(if (checkedPaths.size == workNodes.size) "全不选" else "全选", style = MaterialTheme.typography.labelSmall) }
+            Spacer(Modifier.width(6.dp))
+            FilterChip(
+                selected = onlyShowChanged,
+                onClick = { onlyShowChanged = !onlyShowChanged },
+                border = FilterChipDefaults.filterChipBorder(enabled = true, selected = onlyShowChanged),
+                label = { Text("仅看变更") }
+            )
         }
 
         // Live Preview List (takes upper half)
@@ -370,7 +418,7 @@ fun BatchRenameScreen(
         HorizontalDivider(thickness = 2.dp)
 
         // Bottom Tabbed Rule Panel (classic multi-tab renamer control dock)
-        val panelTabs = listOf("替换删除", "添加插入", "编号", "大小写转换", "扩展名", "模板标签", "时间属性")
+        val panelTabs = listOf("替换", "添加", "编号", "转换", "扩展名", "模板", "时间")
         ScrollableTabRow(selectedTabIndex = ruleTab, edgePadding = 8.dp) {
             panelTabs.forEachIndexed { i, title ->
                 Tab(selected = ruleTab == i, onClick = { ruleTab = i }, text = { Text(title) })
@@ -528,9 +576,39 @@ fun BatchRenameScreen(
                                     OutlinedTextField(value = r.extReplaceWith, onValueChange = { update(r.copy(extReplaceWith = it, removeExtension = false, enabled = true)) }, label = { Text("替换为") }, singleLine = true, modifier = Modifier.weight(1f))
                                 }
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    item { FilterChip(selected = r.removeExtension, onClick = { update(r.copy(removeExtension = !r.removeExtension, enabled = true)) }, label = { Text("移除扩展名") }) }
-                                    item { FilterChip(selected = r.extCaseMode == CaseMode.LOWER, onClick = { update(r.copy(extCaseMode = if (r.extCaseMode == CaseMode.LOWER) CaseMode.UNCHANGED else CaseMode.LOWER, enabled = true)) }, label = { Text("后缀小写") }) }
-                                    item { FilterChip(selected = r.extCaseMode == CaseMode.UPPER, onClick = { update(r.copy(extCaseMode = if (r.extCaseMode == CaseMode.UPPER) CaseMode.UNCHANGED else CaseMode.UPPER, enabled = true)) }, label = { Text("后缀大写") }) }
+                                    item {
+                                        FilterChip(
+                                            selected = r.detectRealExtension,
+                                            onClick = { update(r.copy(detectRealExtension = !r.detectRealExtension, removeExtension = false, enabled = true)) },
+                                            border = FilterChipDefaults.filterChipBorder(enabled = true, selected = r.detectRealExtension),
+                                            leadingIcon = if (r.detectRealExtension) { { Icon(Icons.Default.AutoFixHigh, contentDescription = null, modifier = Modifier.size(15.dp)) } } else null,
+                                            label = { Text("识别真实后缀") }
+                                        )
+                                    }
+                                    item {
+                                        FilterChip(
+                                            selected = r.removeExtension,
+                                            onClick = { update(r.copy(removeExtension = !r.removeExtension, enabled = true)) },
+                                            border = FilterChipDefaults.filterChipBorder(enabled = true, selected = r.removeExtension),
+                                            label = { Text("移除后缀") }
+                                        )
+                                    }
+                                    item {
+                                        FilterChip(
+                                            selected = r.extCaseMode == CaseMode.LOWER,
+                                            onClick = { update(r.copy(extCaseMode = if (r.extCaseMode == CaseMode.LOWER) CaseMode.UNCHANGED else CaseMode.LOWER, enabled = true)) },
+                                            border = FilterChipDefaults.filterChipBorder(enabled = true, selected = r.extCaseMode == CaseMode.LOWER),
+                                            label = { Text("小写") }
+                                        )
+                                    }
+                                    item {
+                                        FilterChip(
+                                            selected = r.extCaseMode == CaseMode.UPPER,
+                                            onClick = { update(r.copy(extCaseMode = if (r.extCaseMode == CaseMode.UPPER) CaseMode.UNCHANGED else CaseMode.UPPER, enabled = true)) },
+                                            border = FilterChipDefaults.filterChipBorder(enabled = true, selected = r.extCaseMode == CaseMode.UPPER),
+                                            label = { Text("大写") }
+                                        )
+                                    }
                                 }
                             }
                         }

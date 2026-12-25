@@ -87,7 +87,7 @@ fun AuditScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("空间与分类", style = MaterialTheme.typography.headlineMedium)
-                    Text("媒体与文档分类 · 存储分析 · 相同文件查找", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("类型浏览 · 空间分析 · 相同文件", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Button(
                     onClick = { vm.runAuditScan() },
@@ -95,7 +95,7 @@ fun AuditScreen(
                 ) {
                     Icon(Icons.Default.Analytics, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
-                    Text("空间分析")
+                    Text("分析")
                 }
             }
         }

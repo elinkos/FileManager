@@ -429,6 +429,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setCollectionsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setCollectionsEnabled(enabled)
+            emitMessage(if (enabled) "已开启合集功能" else "已关闭合集功能")
+        }
+    }
+
+    fun toggleCollectionScanRoot(path: String) {
+        viewModelScope.launch {
+            val clean = path.trim()
+            if (clean.isEmpty()) return@launch
+            val current = prefs.value.collectionScanRoots
+            val next = if (clean in current) current - clean else current + clean
+            prefsRepo.setCollectionScanRoots(next)
+        }
+    }
+
     fun addSafTree(uri: Uri) {
         viewModelScope.launch {
             val str = uri.toString()
@@ -1158,6 +1175,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun buildScanRoots(): List<File> {
+        val customRoots = prefs.value.collectionScanRoots
+            .map { File(it) }
+            .filter { it.exists() && it.isDirectory && it.canRead() }
+        if (customRoots.isNotEmpty()) return customRoots
+
         val ext = Environment.getExternalStorageDirectory()
         val app = getApplication<FolioVaultApp>()
         return if (ext.exists() && ext.canRead() && !ext.listFiles().isNullOrEmpty()) {
@@ -1599,8 +1621,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun preloadBatchRenameMeta(nodes: List<FileNode>, needMd5: Boolean = false) {
-        batchRenamer.preloadMeta(nodes, needMd5)
+    suspend fun preloadBatchRenameMeta(nodes: List<FileNode>, needMd5: Boolean = false, needMagicExt: Boolean = false) {
+        batchRenamer.preloadMeta(nodes, needMd5, needMagicExt)
     }
 
     fun previewBatchRename(

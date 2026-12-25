@@ -133,6 +133,7 @@ private fun FolioVaultRoot(
 
     val pendingCount by vm.pendingCount.collectAsState()
     val pendingIntakeCount by vm.pendingIntakeCount.collectAsState()
+    val prefs by vm.prefs.collectAsState()
     val previewModal by vm.previewModal.collectAsState()
     val conflictDialog by vm.conflictDialog.collectAsState()
     val incomingPrompt by vm.incomingTransferPrompt.collectAsState()
@@ -199,25 +200,36 @@ private fun FolioVaultRoot(
 
     val showBottomBar = currentRoute in setOf(Routes.COLLECTIONS, Routes.FILES, Routes.AUDIT, Routes.TRANSFER)
 
+    LaunchedEffect(prefs.collectionsEnabled, currentRoute) {
+        if (!prefs.collectionsEnabled && currentRoute == Routes.COLLECTIONS) {
+            navController.navigate(Routes.FILES) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             if (showBottomBar) {
                 NavigationBar {
-                    NavigationBarItem(
-                        selected = currentRoute == Routes.COLLECTIONS,
-                        onClick = { navController.navigate(Routes.COLLECTIONS) { launchSingleTop = true } },
-                        icon = {
-                            BadgedBox(badge = { if (pendingCount > 0) Badge { Text("$pendingCount") } }) {
-                                Icon(
-                                    if (currentRoute == Routes.COLLECTIONS) Icons.Filled.CollectionsBookmark else Icons.Outlined.CollectionsBookmark,
-                                    contentDescription = "合集"
-                                )
-                            }
-                        },
-                        label = { Text("合集") },
-                        modifier = Modifier.testTag("nav_collections")
-                    )
+                    if (prefs.collectionsEnabled) {
+                        NavigationBarItem(
+                            selected = currentRoute == Routes.COLLECTIONS,
+                            onClick = { navController.navigate(Routes.COLLECTIONS) { launchSingleTop = true } },
+                            icon = {
+                                BadgedBox(badge = { if (pendingCount > 0) Badge { Text("$pendingCount") } }) {
+                                    Icon(
+                                        if (currentRoute == Routes.COLLECTIONS) Icons.Filled.CollectionsBookmark else Icons.Outlined.CollectionsBookmark,
+                                        contentDescription = "合集"
+                                    )
+                                }
+                            },
+                            label = { Text("合集") },
+                            modifier = Modifier.testTag("nav_collections")
+                        )
+                    }
                     NavigationBarItem(
                         selected = currentRoute == Routes.FILES,
                         onClick = { navController.navigate(Routes.FILES) { launchSingleTop = true } },
@@ -263,7 +275,7 @@ private fun FolioVaultRoot(
         Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             NavHost(
                 navController = navController,
-                startDestination = if (vm.isPickerMode) Routes.FILES else Routes.COLLECTIONS
+                startDestination = if (vm.isPickerMode || !prefs.collectionsEnabled) Routes.FILES else Routes.COLLECTIONS
             ) {
                 composable(Routes.COLLECTIONS) {
                     CollectionsScreen(

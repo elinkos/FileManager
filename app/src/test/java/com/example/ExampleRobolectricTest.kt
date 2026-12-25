@@ -531,4 +531,37 @@ class ExampleRobolectricTest {
         assertEquals(1, diff.onlyInB.size)
         assertEquals("only_b.bin", diff.onlyInB.first().fileName)
     }
+
+    @Test
+    fun batchRenamer_detectsRealMagicExtensions() = runTest {
+        val dir = tmp.newFolder("magic_ext")
+        val fakePng = File(dir, "photo.bin").apply {
+            writeBytes(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A))
+        }
+        val fakePdf = File(dir, "doc.download").apply {
+            writeBytes("%PDF-1.7\n".toByteArray())
+        }
+        val renamer = BatchRenamer(db, router)
+        assertEquals("png", renamer.detectRealExtension(fakePng))
+        assertEquals("pdf", renamer.detectRealExtension(fakePdf))
+
+        val nodes = listOf(fakePng, fakePdf).map { f ->
+            FileNode(
+                ref = FileRef(BackendType.LOCAL, f.absolutePath),
+                parentPath = dir.absolutePath,
+                name = f.name,
+                isDirectory = false,
+                size = f.length(),
+                modified = f.lastModified(),
+                mimeType = "application/octet-stream"
+            )
+        }
+        renamer.preloadMeta(nodes, needMagicExt = true)
+        val preview = renamer.buildPreview(
+            nodes,
+            listOf(RenameRule.CaseAndExt(id = "m1", detectRealExtension = true))
+        )
+        assertEquals("photo.png", preview[0].targetName)
+        assertEquals("doc.pdf", preview[1].targetName)
+    }
 }

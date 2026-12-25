@@ -26,6 +26,11 @@ class ScannerEngine(
     private val prefsRepo: PreferencesRepository
 ) {
     private val scanMutex = Mutex()
+    private val noiseDirNames = setOf(
+        ".mng_trash", ".mng_trash_fallback", "node_modules", ".gradle", ".git",
+        "__pycache__", "venv", ".venv", "lost+found", ".thumbnails", "thumbnails",
+        "cache", ".cache", "code_cache", "temp", "tmp", "build", "dist", "obj", "library"
+    )
 
     suspend fun scanRoots(
         roots: List<File>,
@@ -52,10 +57,10 @@ class ScannerEngine(
                     val dir = queue.removeFirst()
                     val path = dir.absolutePath
                     if (prefs.excludedPaths.any { path.contains(it, ignoreCase = true) }) continue
-                    if (dir.name == ".mng_trash" || dir.name == ".mng_trash_fallback") continue
+                    if (dir.name.lowercase() in noiseDirNames) continue
                     visitedDirs.add(dir)
 
-                    val subs = dir.listFiles { f -> f.isDirectory && f.name != ".mng_trash" } ?: emptyArray()
+                    val subs = dir.listFiles { f -> f.isDirectory && f.name.lowercase() !in noiseDirNames } ?: emptyArray()
                     for (sub in subs) {
                         queue.add(sub)
                     }
@@ -103,6 +108,9 @@ class ScannerEngine(
                             fileBatch.clear()
                         }
                     }
+
+                    // Skip collection resolution entirely when user disabled the Collections feature
+                    if (!prefs.collectionsEnabled) continue
 
                     // Check existing user-locked/confirmed collection protection
                     val existing = existingCollections[dir.absolutePath]

@@ -29,7 +29,9 @@ data class UserPrefs(
     val dynamicColor: Boolean = false,
     val trustedPeerFingerprints: Set<String> = emptySet(),
     val renamePresetsJson: String = "[]",
-    val autoBackgroundScan: Boolean = true
+    val autoBackgroundScan: Boolean = true,
+    val collectionsEnabled: Boolean = true,
+    val collectionScanRoots: Set<String> = emptySet()
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -50,6 +52,8 @@ class PreferencesRepository(private val context: Context) {
         val TRUSTED_PEERS = stringSetPreferencesKey("trusted_peers")
         val RENAME_PRESETS = stringPreferencesKey("rename_presets")
         val AUTO_BG_SCAN = booleanPreferencesKey("auto_bg_scan")
+        val COLLECTIONS_ENABLED = booleanPreferencesKey("collections_enabled")
+        val COLLECTION_SCAN_ROOTS = stringSetPreferencesKey("collection_scan_roots")
     }
 
     val prefsFlow: Flow<UserPrefs> = context.dataStore.data.map { p ->
@@ -69,7 +73,9 @@ class PreferencesRepository(private val context: Context) {
             dynamicColor = p[Keys.DYNAMIC_COLOR] ?: false,
             trustedPeerFingerprints = p[Keys.TRUSTED_PEERS] ?: emptySet(),
             renamePresetsJson = p[Keys.RENAME_PRESETS] ?: "[]",
-            autoBackgroundScan = p[Keys.AUTO_BG_SCAN] ?: true
+            autoBackgroundScan = p[Keys.AUTO_BG_SCAN] ?: true,
+            collectionsEnabled = p[Keys.COLLECTIONS_ENABLED] ?: true,
+            collectionScanRoots = p[Keys.COLLECTION_SCAN_ROOTS] ?: emptySet()
         )
     }
 
@@ -131,5 +137,13 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setAutoBackgroundScan(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AUTO_BG_SCAN] = enabled }
+    }
+
+    suspend fun setCollectionsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.COLLECTIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setCollectionScanRoots(roots: Set<String>) {
+        context.dataStore.edit { it[Keys.COLLECTION_SCAN_ROOTS] = roots }
     }
 }
