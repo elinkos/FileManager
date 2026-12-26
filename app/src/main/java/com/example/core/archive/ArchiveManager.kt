@@ -353,6 +353,9 @@ class ArchiveManager {
             val safeName = entryPath.substringAfterLast('/').replace(Regex("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]"), "_")
             val outFile = File(cacheDir, "preview_${archiveFile.name.hashCode()}_$safeName")
             val lower = archiveFile.name.lowercase()
+            val effectiveCharset = if (charsetName.equals("AUTO", ignoreCase = true)) {
+                if (lower.endsWith(".zip") || lower.endsWith(".cbz")) detectBestZipCharset(archiveFile) else "UTF-8"
+            } else charsetName
             when {
                 lower.endsWith(".zip") || lower.endsWith(".cbz") -> {
                     val charset = runCatching { Charset.forName(effectiveCharset) }.getOrDefault(Charsets.UTF_8)

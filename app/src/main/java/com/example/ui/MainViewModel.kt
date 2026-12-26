@@ -108,7 +108,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pendingSearchQuery = MutableStateFlow("")
     val pendingSearchQuery: StateFlow<String> = _pendingSearchQuery.asStateFlow()
 
-    val aiSkills: StateFlow<List<AiSkill>> = prefs.map { p ->
+    val aiSkills: StateFlow<List<AiSkill>> = prefsRepo.prefsFlow.map { p ->
         val custom = AiAssistantService.deserializeSkills(p.aiSkillsJson)
         if (custom.isEmpty()) AiAssistantService.builtInSkills else custom
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AiAssistantService.builtInSkills)
