@@ -240,14 +240,5 @@ class CoreEngineTests {
         assertTrue(inspection.entries.first().path.contains("中文漫画"))
         assertTrue(inspection.entries.first().name.contains("初遇"))
     }
-
-    @Test
-    fun aiAssistant_skillsSerializeRoundTrip() {
-        val skills = com.example.core.ai.AiAssistantService.builtInSkills
-        val json = com.example.core.ai.AiAssistantService.serializeSkills(skills)
-        val restored = com.example.core.ai.AiAssistantService.deserializeSkills(json)
-        assertEquals(skills.size, restored.size)
-        assertEquals(skills.first().name, restored.first().name)
-    }
 }
 

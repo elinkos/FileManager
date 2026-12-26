@@ -564,4 +564,13 @@ class ExampleRobolectricTest {
         assertEquals("photo.png", preview[0].targetName)
         assertEquals("doc.pdf", preview[1].targetName)
     }
+
+    @Test
+    fun aiAssistant_skillsSerializeRoundTrip() {
+        val skills = com.example.core.ai.AiAssistantService.builtInSkills
+        val json = com.example.core.ai.AiAssistantService.serializeSkills(skills)
+        val restored = com.example.core.ai.AiAssistantService.deserializeSkills(json)
+        assertEquals(skills.size, restored.size)
+        assertEquals(skills.first().name, restored.first().name)
+    }
 }
