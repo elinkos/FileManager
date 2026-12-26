@@ -71,9 +71,14 @@ fun AuditScreen(
         activeCollections.count { it.type == CollectionType.PROJECT || it.type == CollectionType.COURSE }
     }
 
+    val requestedTab by vm.requestedAuditTab.collectAsState()
     val volumeInfo = remember { vm.getVolumeInfo() }
     // 0: 类型分类, 1: 空间总览, 2: 大文件, 3: 相同文件查找, 4: 清理残留, 5: 安装包
-    var subTab by remember { mutableIntStateOf(0) }
+    var subTab by remember { mutableIntStateOf(requestedTab) }
+
+    LaunchedEffect(requestedTab) {
+        subTab = requestedTab
+    }
 
     LaunchedEffect(Unit) {
         vm.refreshCategorySummaries()
@@ -89,14 +94,13 @@ fun AuditScreen(
                     Text("空间与分类", style = MaterialTheme.typography.headlineMedium)
                     Text("类型浏览 · 空间分析 · 相同文件", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Button(
+                com.example.ui.components.BorderedToggleIconButton(
+                    checked = false,
                     onClick = { vm.runAuditScan() },
+                    icon = Icons.Default.Analytics,
+                    contentDescription = "分析",
                     modifier = Modifier.testTag("run_audit_button")
-                ) {
-                    Icon(Icons.Default.Analytics, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("分析")
-                }
+                )
             }
         }
 

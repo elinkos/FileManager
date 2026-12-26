@@ -38,8 +38,16 @@ fun SearchScreen(
     onOpenCollection: (Long) -> Unit,
     onOpenFolder: (String) -> Unit = {}
 ) {
-    var queryText by remember { mutableStateOf("") }
+    val pendingQuery by vm.pendingSearchQuery.collectAsState()
+    var queryText by remember { mutableStateOf(pendingQuery) }
     val results by vm.searchResults.collectAsState()
+
+    LaunchedEffect(pendingQuery) {
+        if (pendingQuery.isNotBlank() && pendingQuery != queryText) {
+            queryText = pendingQuery
+            vm.runSearch(pendingQuery)
+        }
+    }
 
     val quickChips = listOf("type:image", "type:video", "type:project", "type:apk", "type:archive", "size:>10MB", "hidden:true")
 
@@ -167,10 +175,19 @@ fun SettingsAndToolsScreen(
     val tasks by vm.taskQueue.tasks.collectAsState()
     val plans by vm.organizePlans.collectAsState()
     val archivePasswords by vm.archivePasswords.collectAsState()
+    val aiSkills by vm.aiSkills.collectAsState()
+    val requestedTab by vm.requestedSettingsTab.collectAsState()
 
-    var subView by remember { mutableIntStateOf(0) } // 0: 设置, 1: 密码本, 2: 回收站, 3: 任务, 4: 计划, 5: 记忆
+    var subView by remember { mutableIntStateOf(requestedTab) } // 0: 设置, 1: 密码本, 2: 回收站, 3: 任务, 4: 计划, 5: 记忆
     var aliasInput by remember(prefs.deviceAlias) { mutableStateOf(prefs.deviceAlias) }
+    var aiBaseUrlInput by remember(prefs.aiBaseUrl) { mutableStateOf(prefs.aiBaseUrl) }
+    var aiApiKeyInput by remember(prefs.aiApiKey) { mutableStateOf(prefs.aiApiKey) }
+    var aiModelInput by remember(prefs.aiModel) { mutableStateOf(prefs.aiModel) }
     var showAddPasswordDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(requestedTab) {
+        subView = requestedTab
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
@@ -326,6 +343,72 @@ fun SettingsAndToolsScreen(
                                 onValueChange = { vm.setThresholds(prefs.confirmThreshold, it) },
                                 valueRange = 0.35f..0.75f
                             )
+                        }
+                    }
+                }
+
+                item(key = "ai_config") {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("AI 助手", style = MaterialTheme.typography.titleMedium)
+                                    Text("自定义兼容 OpenAI 的接口", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Switch(
+                                    checked = prefs.aiEnabled,
+                                    onCheckedChange = { vm.setAiEnabled(it) }
+                                )
+                            }
+                            if (prefs.aiEnabled) {
+                                OutlinedTextField(
+                                    value = aiBaseUrlInput,
+                                    onValueChange = { aiBaseUrlInput = it },
+                                    label = { Text("接口地址") },
+                                    placeholder = { Text("https://api.openai.com/v1") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = aiApiKeyInput,
+                                    onValueChange = { aiApiKeyInput = it },
+                                    label = { Text("API Key") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = aiModelInput,
+                                    onValueChange = { aiModelInput = it },
+                                    label = { Text("模型名称") },
+                                    placeholder = { Text("gpt-4o-mini / deepseek-chat / qwen2.5") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedButton(
+                                        onClick = { vm.testAiConnection(aiBaseUrlInput, aiApiKeyInput, aiModelInput) },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("测试连接") }
+                                    Button(
+                                        onClick = { vm.setAiConfig(aiBaseUrlInput, aiApiKeyInput, aiModelInput) },
+                                        modifier = Modifier.weight(1f)
+                                    ) { Text("保存配置") }
+                                }
+                                HorizontalDivider()
+                                Text("Skill 列表 (${aiSkills.count { it.enabled }}/${aiSkills.size} 启用)", style = MaterialTheme.typography.labelLarge)
+                                aiSkills.forEach { sk ->
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                        Checkbox(checked = sk.enabled, onCheckedChange = { vm.toggleAiSkill(sk.id) })
+                                        Text(sk.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                        if (!sk.isBuiltIn) {
+                                            IconButton(onClick = { vm.deleteAiSkill(sk.id) }) {
+                                                Icon(Icons.Default.DeleteOutline, contentDescription = "删除 Skill", tint = SemanticDanger)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

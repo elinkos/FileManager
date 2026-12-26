@@ -35,6 +35,7 @@ import com.example.core.database.TagEntity
 import com.example.core.model.*
 import com.example.ui.MainViewModel
 import com.example.ui.components.BatchRenameDialog
+import com.example.ui.components.BorderedToggleIconButton
 import com.example.ui.components.ClickablePathRow
 import com.example.ui.components.CollectionTypeBadge
 import com.example.ui.components.ConfidencePill
@@ -122,34 +123,43 @@ fun CollectionsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                FilledTonalButton(
-                    onClick = { vm.startFullScan() },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.height(36.dp).testTag("scan_collections_button")
-                ) {
-                    Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("扫描", style = MaterialTheme.typography.labelLarge)
-                }
-                IconButton(
-                    onClick = onOpenSearch,
-                    modifier = Modifier.testTag("open_search_button")
-                ) {
-                    Icon(Icons.Default.Search, contentDescription = "搜索")
-                }
-                BadgedBox(
-                    badge = {
-                        if (runningTaskCount > 0) {
-                            Badge { Text("$runningTaskCount") }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    BorderedToggleIconButton(
+                        checked = false,
+                        onClick = { vm.startFullScan() },
+                        icon = Icons.Default.DocumentScanner,
+                        contentDescription = "扫描",
+                        modifier = Modifier.testTag("scan_collections_button")
+                    )
+                    BorderedToggleIconButton(
+                        checked = false,
+                        onClick = onOpenSearch,
+                        icon = Icons.Default.Search,
+                        contentDescription = "搜索",
+                        modifier = Modifier.testTag("open_search_button")
+                    )
+                    BadgedBox(
+                        badge = {
+                            if (runningTaskCount > 0) {
+                                Badge { Text("$runningTaskCount") }
+                            }
                         }
+                    ) {
+                        BorderedToggleIconButton(
+                            checked = runningTaskCount > 0,
+                            onClick = onOpenTasks,
+                            icon = Icons.Default.PendingActions,
+                            contentDescription = "任务队列",
+                            modifier = Modifier.testTag("open_tasks_button")
+                        )
                     }
-                ) {
-                    IconButton(onClick = onOpenTasks, modifier = Modifier.testTag("open_tasks_button")) {
-                        Icon(Icons.Default.PendingActions, contentDescription = "任务队列")
-                    }
-                }
-                IconButton(onClick = onOpenSettings, modifier = Modifier.testTag("open_settings_button")) {
-                    Icon(Icons.Default.Tune, contentDescription = "设置与工具")
+                    BorderedToggleIconButton(
+                        checked = false,
+                        onClick = onOpenSettings,
+                        icon = Icons.Default.Tune,
+                        contentDescription = "设置",
+                        modifier = Modifier.testTag("open_settings_button")
+                    )
                 }
             }
         }

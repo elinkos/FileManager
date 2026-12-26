@@ -32,18 +32,77 @@ data class ArchiveExtractResult(
 data class ArchiveInspection(
     val entries: List<ArchiveEntryNode>,
     val isEncrypted: Boolean = false,
-    val isSplitArchive: Boolean = false
+    val isSplitArchive: Boolean = false,
+    val detectedCharset: String = "UTF-8"
 )
 
 class ArchivePasswordRequiredException(message: String) : IllegalStateException(message)
 
 class ArchiveManager {
 
-    suspend fun inspectArchive(archiveFile: File, charsetName: String = "UTF-8"): Result<ArchiveInspection> =
+    /**
+     * Auto-detects the cleanest filename charset for ZIP/CBZ archives created on
+     * Windows (GB18030/GBK), macOS/Linux (UTF-8), Japanese (Shift_JIS), Traditional Chinese (Big5),
+     * or Korean (EUC-KR) tools without setting the UTF-8 flag.
+     */
+    fun detectBestZipCharset(archiveFile: File): String {
+        return runCatching {
+            val probeUtf8 = ZipFile(archiveFile).apply { this.charset = Charsets.UTF_8 }
+            val headers = probeUtf8.fileHeaders
+            if (headers.isEmpty()) return@runCatching "UTF-8"
+            if (headers.all { it.isFileNameUTF8Encoded }) return@runCatching "UTF-8"
+
+            val candidates = listOf("UTF-8", "GB18030", "Shift_JIS", "Big5", "EUC-KR")
+            var bestCharset = "UTF-8"
+            var bestScore = Int.MIN_VALUE
+
+            for (name in candidates) {
+                val cs = runCatching { Charset.forName(name) }.getOrNull() ?: continue
+                val zf = ZipFile(archiveFile).apply { this.charset = cs }
+                val score = scoreDecodedNames(zf.fileHeaders.take(60).map { it.fileName })
+                // Prefer UTF-8 slightly on ties
+                val adjusted = if (name == "UTF-8") score + 2 else score
+                if (adjusted > bestScore) {
+                    bestScore = adjusted
+                    bestCharset = name
+                }
+            }
+            bestCharset
+        }.getOrDefault("UTF-8")
+    }
+
+    private fun scoreDecodedNames(names: List<String>): Int {
+        var score = 0
+        for (s in names) {
+            for (ch in s) {
+                val code = ch.code
+                when {
+                    ch == '\uFFFD' -> score -= 50 // replacement char = guaranteed wrong charset
+                    code < 0x20 -> score -= 30
+                    code in 0x0020..0x007E -> score += 1 // clean ASCII
+                    code in 0x4E00..0x9FFF -> score += 6 // valid CJK ideograph
+                    code in 0x3040..0x30FF -> score += 6 // Japanese Kana
+                    code in 0xAC00..0xD7AF -> score += 6 // Korean Hangul
+                    code in 0x3000..0x303F || code in 0xFF00..0xFFEF -> score += 3 // CJK punct / fullwidth
+                    code in 0x00C0..0x00FF -> score -= 12 // classic Latin-1 mojibake
+                    code in 0x2500..0x257F -> score -= 15 // classic CP437 box-drawing mojibake
+                    code in 0x2580..0x259F -> score -= 15
+                    code in 0x0370..0x03FF || code in 0x0400..0x04FF -> score -= 4
+                    else -> score -= 1
+                }
+            }
+        }
+        return score
+    }
+
+    suspend fun inspectArchive(archiveFile: File, charsetName: String = "AUTO"): Result<ArchiveInspection> =
         withContext(IoDispatchers.scan) {
             runCatching {
                 val lower = archiveFile.name.lowercase()
-                val charset = runCatching { Charset.forName(charsetName) }.getOrDefault(Charsets.UTF_8)
+                val resolvedCharsetName = if (charsetName.equals("AUTO", ignoreCase = true)) {
+                    if (lower.endsWith(".zip") || lower.endsWith(".cbz")) detectBestZipCharset(archiveFile) else "UTF-8"
+                } else charsetName
+                val charset = runCatching { Charset.forName(resolvedCharsetName) }.getOrDefault(Charsets.UTF_8)
                 when {
                     lower.endsWith(".zip") || lower.endsWith(".cbz") -> {
                         val zf = ZipFile(archiveFile).apply { this.charset = charset }
@@ -61,7 +120,8 @@ class ArchiveManager {
                         ArchiveInspection(
                             entries = nodes,
                             isEncrypted = zf.isEncrypted,
-                            isSplitArchive = zf.isSplitArchive
+                            isSplitArchive = zf.isSplitArchive,
+                            detectedCharset = resolvedCharsetName
                         )
                     }
                     lower.endsWith(".7z") -> {
@@ -87,11 +147,11 @@ class ArchiveManager {
                         } catch (_: PasswordRequiredException) {
                             encrypted7z = true
                         }
-                        ArchiveInspection(nodes, isEncrypted = encrypted7z)
+                        ArchiveInspection(nodes, isEncrypted = encrypted7z, detectedCharset = "UTF-8")
                     }
                     lower.endsWith(".tar") || lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> {
                         val nodes = mutableListOf<ArchiveEntryNode>()
-                        openTarInputStream(archiveFile, charsetName).use { tis ->
+                        openTarInputStream(archiveFile, resolvedCharsetName).use { tis ->
                             var entry = tis.nextEntry
                             while (entry != null) {
                                 nodes.add(
@@ -107,14 +167,14 @@ class ArchiveManager {
                                 entry = tis.nextEntry
                             }
                         }
-                        ArchiveInspection(nodes)
+                        ArchiveInspection(nodes, detectedCharset = resolvedCharsetName)
                     }
-                    else -> ArchiveInspection(emptyList())
+                    else -> ArchiveInspection(emptyList(), detectedCharset = resolvedCharsetName)
                 }
             }
         }
 
-    suspend fun listEntries(archiveFile: File, charsetName: String = "UTF-8"): Result<List<ArchiveEntryNode>> =
+    suspend fun listEntries(archiveFile: File, charsetName: String = "AUTO"): Result<List<ArchiveEntryNode>> =
         inspectArchive(archiveFile, charsetName).map { it.entries }
 
     /**
@@ -133,6 +193,7 @@ class ArchiveManager {
     ): Result<ArchiveExtractResult> = withContext(IoDispatchers.heavy) {
         runCatching {
             val inspection = inspectArchive(archiveFile, charsetName).getOrThrow()
+            val effectiveCharset = inspection.detectedCharset
             if (inspection.isEncrypted && password.isNullOrEmpty()) {
                 throw ArchivePasswordRequiredException("压缩包已加密，请输入解压密码")
             }
@@ -168,7 +229,7 @@ class ArchiveManager {
 
             when {
                 lower.endsWith(".zip") || lower.endsWith(".cbz") -> {
-                    val charset = runCatching { Charset.forName(charsetName) }.getOrDefault(Charsets.UTF_8)
+                    val charset = runCatching { Charset.forName(effectiveCharset) }.getOrDefault(Charsets.UTF_8)
                     val zf = ZipFile(archiveFile).apply {
                         this.charset = charset
                         if (!password.isNullOrEmpty()) setPassword(password.toCharArray())
@@ -224,7 +285,7 @@ class ArchiveManager {
                     }
                 }
                 lower.endsWith(".tar") || lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> {
-                    openTarInputStream(archiveFile, charsetName).use { tis ->
+                    openTarInputStream(archiveFile, effectiveCharset).use { tis ->
                         val buf = ByteArray(16 * 1024)
                         var entry = tis.nextEntry
                         while (entry != null) {
@@ -294,7 +355,7 @@ class ArchiveManager {
             val lower = archiveFile.name.lowercase()
             when {
                 lower.endsWith(".zip") || lower.endsWith(".cbz") -> {
-                    val charset = runCatching { Charset.forName(charsetName) }.getOrDefault(Charsets.UTF_8)
+                    val charset = runCatching { Charset.forName(effectiveCharset) }.getOrDefault(Charsets.UTF_8)
                     val zf = ZipFile(archiveFile).apply {
                         this.charset = charset
                         if (!password.isNullOrEmpty()) setPassword(password.toCharArray())
@@ -322,7 +383,7 @@ class ArchiveManager {
                     }
                 }
                 lower.endsWith(".tar") || lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> {
-                    openTarInputStream(archiveFile, charsetName).use { tis ->
+                    openTarInputStream(archiveFile, effectiveCharset).use { tis ->
                         var entry = tis.nextEntry
                         while (entry != null) {
                             if (entry.name == entryPath) {

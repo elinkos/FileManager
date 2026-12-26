@@ -226,5 +226,28 @@ class CoreEngineTests {
         assertEquals(CollectionStatus.CONFIRMED, res.status)
         assertTrue(res.extraTags.contains("多模块项目"))
     }
+
+    @Test
+    fun archiveManager_autoDetectsGb18030ChineseFilenames() = runTest {
+        val gbkZip = tmp.newFile("legacy_win.zip")
+        ZipOutputStream(FileOutputStream(gbkZip), java.nio.charset.Charset.forName("GB18030")).use { zos ->
+            zos.putNextEntry(ZipEntry("中文漫画/第01话_初遇.jpg"))
+            zos.write(byteArrayOf(1, 2, 3))
+            zos.closeEntry()
+        }
+        val manager = ArchiveManager()
+        val inspection = manager.inspectArchive(gbkZip, "AUTO").getOrThrow()
+        assertTrue(inspection.entries.first().path.contains("中文漫画"))
+        assertTrue(inspection.entries.first().name.contains("初遇"))
+    }
+
+    @Test
+    fun aiAssistant_skillsSerializeRoundTrip() {
+        val skills = com.example.core.ai.AiAssistantService.builtInSkills
+        val json = com.example.core.ai.AiAssistantService.serializeSkills(skills)
+        val restored = com.example.core.ai.AiAssistantService.deserializeSkills(json)
+        assertEquals(skills.size, restored.size)
+        assertEquals(skills.first().name, restored.first().name)
+    }
 }
 

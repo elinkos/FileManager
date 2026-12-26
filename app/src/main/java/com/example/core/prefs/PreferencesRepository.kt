@@ -31,7 +31,12 @@ data class UserPrefs(
     val renamePresetsJson: String = "[]",
     val autoBackgroundScan: Boolean = true,
     val collectionsEnabled: Boolean = true,
-    val collectionScanRoots: Set<String> = emptySet()
+    val collectionScanRoots: Set<String> = emptySet(),
+    val aiEnabled: Boolean = false,
+    val aiBaseUrl: String = "",
+    val aiApiKey: String = "",
+    val aiModel: String = "",
+    val aiSkillsJson: String = "[]"
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -54,6 +59,11 @@ class PreferencesRepository(private val context: Context) {
         val AUTO_BG_SCAN = booleanPreferencesKey("auto_bg_scan")
         val COLLECTIONS_ENABLED = booleanPreferencesKey("collections_enabled")
         val COLLECTION_SCAN_ROOTS = stringSetPreferencesKey("collection_scan_roots")
+        val AI_ENABLED = booleanPreferencesKey("ai_enabled")
+        val AI_BASE_URL = stringPreferencesKey("ai_base_url")
+        val AI_API_KEY = stringPreferencesKey("ai_api_key")
+        val AI_MODEL = stringPreferencesKey("ai_model")
+        val AI_SKILLS_JSON = stringPreferencesKey("ai_skills_json")
     }
 
     val prefsFlow: Flow<UserPrefs> = context.dataStore.data.map { p ->
@@ -75,7 +85,12 @@ class PreferencesRepository(private val context: Context) {
             renamePresetsJson = p[Keys.RENAME_PRESETS] ?: "[]",
             autoBackgroundScan = p[Keys.AUTO_BG_SCAN] ?: true,
             collectionsEnabled = p[Keys.COLLECTIONS_ENABLED] ?: true,
-            collectionScanRoots = p[Keys.COLLECTION_SCAN_ROOTS] ?: emptySet()
+            collectionScanRoots = p[Keys.COLLECTION_SCAN_ROOTS] ?: emptySet(),
+            aiEnabled = p[Keys.AI_ENABLED] ?: false,
+            aiBaseUrl = p[Keys.AI_BASE_URL] ?: "",
+            aiApiKey = p[Keys.AI_API_KEY] ?: "",
+            aiModel = p[Keys.AI_MODEL] ?: "",
+            aiSkillsJson = p[Keys.AI_SKILLS_JSON] ?: "[]"
         )
     }
 
@@ -145,5 +160,21 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setCollectionScanRoots(roots: Set<String>) {
         context.dataStore.edit { it[Keys.COLLECTION_SCAN_ROOTS] = roots }
+    }
+
+    suspend fun setAiEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AI_ENABLED] = enabled }
+    }
+
+    suspend fun setAiConfig(baseUrl: String, apiKey: String, model: String) {
+        context.dataStore.edit {
+            it[Keys.AI_BASE_URL] = baseUrl.trim()
+            it[Keys.AI_API_KEY] = apiKey.trim()
+            it[Keys.AI_MODEL] = model.trim()
+        }
+    }
+
+    suspend fun setAiSkillsJson(json: String) {
+        context.dataStore.edit { it[Keys.AI_SKILLS_JSON] = json }
     }
 }

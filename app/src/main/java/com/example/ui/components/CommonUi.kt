@@ -734,12 +734,26 @@ private fun ArchivePreviewContent(
                     }
                 }
             }
-            OutlinedButton(
-                onClick = { onReloadCharset(node, if (charset == "UTF-8") "GBK" else "UTF-8") },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.height(34.dp)
-            ) {
-                Text(charset, fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall)
+            var charsetMenuOpen by remember { mutableStateOf(false) }
+            Box {
+                OutlinedButton(
+                    onClick = { charsetMenuOpen = true },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Text(charset, fontFamily = MonoFontFamily, style = MaterialTheme.typography.labelSmall)
+                }
+                DropdownMenu(expanded = charsetMenuOpen, onDismissRequest = { charsetMenuOpen = false }) {
+                    listOf("AUTO" to "自动识别", "GB18030" to "GB18030 / GBK", "UTF-8" to "UTF-8", "Shift_JIS" to "Shift_JIS", "Big5" to "Big5", "EUC-KR" to "EUC-KR").forEach { (code, label) ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = {
+                                charsetMenuOpen = false
+                                onReloadCharset(node, code)
+                            }
+                        )
+                    }
+                }
             }
             Spacer(Modifier.width(4.dp))
             IconButton(onClick = onDismiss) {

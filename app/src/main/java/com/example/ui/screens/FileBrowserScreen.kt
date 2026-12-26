@@ -157,9 +157,12 @@ fun FileBrowserScreen(
                             )
                         }
                         item(key = "add_tab") {
-                            IconButton(onClick = { vm.openNewTab() }) {
-                                Icon(Icons.Default.Add, contentDescription = "新建标签页")
-                            }
+                            BorderedToggleIconButton(
+                                checked = false,
+                                onClick = { vm.openNewTab() },
+                                icon = Icons.Default.Add,
+                                contentDescription = "新建标签页"
+                            )
                         }
                     }
 
@@ -192,10 +195,14 @@ fun FileBrowserScreen(
                         modifier = Modifier.testTag("toggle_dual_pane_button")
                     )
 
+                    Spacer(Modifier.width(4.dp))
                     Box {
-                        IconButton(onClick = { showMoreMenu = true }) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "更多操作")
-                        }
+                        BorderedToggleIconButton(
+                            checked = showMoreMenu,
+                            onClick = { showMoreMenu = true },
+                            icon = Icons.Default.MoreVert,
+                            contentDescription = "更多"
+                        )
                         DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
                             DropdownMenuItem(
                                 text = { Text("批量更名") },

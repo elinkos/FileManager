@@ -15,6 +15,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.AppContainer
 import com.example.FolioVaultApp
+import com.example.core.ai.AiAssistantService
+import com.example.core.ai.AiSkill
 import com.example.core.archive.ArchivePasswordRequiredException
 import com.example.core.audit.CleanupCandidate
 import com.example.core.audit.DuplicateScopeMode
@@ -93,8 +95,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val batchRenamer = container.batchRenamer
     private val organizePlanService = container.organizePlanService
     private val backupService = container.backupService
+    private val aiService = AiAssistantService()
     val localSendManager = container.localSendManager
     val taskQueue = container.taskQueue
+
+    private val _requestedAuditTab = MutableStateFlow(0)
+    val requestedAuditTab: StateFlow<Int> = _requestedAuditTab.asStateFlow()
+
+    private val _requestedSettingsTab = MutableStateFlow(0)
+    val requestedSettingsTab: StateFlow<Int> = _requestedSettingsTab.asStateFlow()
+
+    private val _pendingSearchQuery = MutableStateFlow("")
+    val pendingSearchQuery: StateFlow<String> = _pendingSearchQuery.asStateFlow()
+
+    val aiSkills: StateFlow<List<AiSkill>> = prefs.map { p ->
+        val custom = AiAssistantService.deserializeSkills(p.aiSkillsJson)
+        if (custom.isEmpty()) AiAssistantService.builtInSkills else custom
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AiAssistantService.builtInSkills)
+
+    private val _aiResponse = MutableStateFlow("")
+    val aiResponse: StateFlow<String> = _aiResponse.asStateFlow()
+
+    private val _aiLoading = MutableStateFlow(false)
+    val aiLoading: StateFlow<Boolean> = _aiLoading.asStateFlow()
+
+    private val _aiError = MutableStateFlow<String?>(null)
+    val aiError: StateFlow<String?> = _aiError.asStateFlow()
 
     val prefs: StateFlow<UserPrefs> = prefsRepo.prefsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPrefs())
@@ -832,14 +858,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 lower.endsWith(".tar") || lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> {
                 if (node.ref.backendType == BackendType.LOCAL) {
                     viewModelScope.launch {
-                        val inspection = archiveManager.inspectArchive(File(node.ref.path)).getOrElse {
+                        val inspection = archiveManager.inspectArchive(File(node.ref.path), "AUTO").getOrElse {
                             emitMessage("无法读取压缩包目录: ${it.message}")
                             return@launch
                         }
                         _previewModal.value = PreviewModalState.ArchivePreview(
                             node = node,
                             entries = inspection.entries,
-                            charset = "UTF-8",
+                            charset = inspection.detectedCharset,
                             isEncrypted = inspection.isEncrypted,
                             isSplitArchive = inspection.isSplitArchive
                         )
@@ -891,7 +917,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _previewModal.value = PreviewModalState.ArchivePreview(
                 node = node,
                 entries = inspection.entries,
-                charset = charset,
+                charset = inspection.detectedCharset,
                 isEncrypted = inspection.isEncrypted,
                 isSplitArchive = inspection.isSplitArchive
             )
@@ -1935,6 +1961,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onSuccess { count ->
                 emitMessage("已从备份恢复 $count 条合集与配置")
             }.onFailure { emitMessage("恢复失败: ${it.message}") }
+        }
+    }
+
+    fun requestAuditTab(tabIndex: Int) {
+        _requestedAuditTab.value = tabIndex
+    }
+
+    fun requestSettingsTab(tabIndex: Int) {
+        _requestedSettingsTab.value = tabIndex
+    }
+
+    fun setPendingSearchQuery(query: String) {
+        _pendingSearchQuery.value = query
+        if (query.isNotBlank()) runSearch(query)
+    }
+
+    fun setAiEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setAiEnabled(enabled)
+            emitMessage(if (enabled) "已开启 AI 助手" else "已关闭 AI 助手")
+        }
+    }
+
+    fun setAiConfig(baseUrl: String, apiKey: String, model: String) {
+        viewModelScope.launch {
+            prefsRepo.setAiConfig(baseUrl, apiKey, model)
+            emitMessage("已保存 AI 接口配置")
+        }
+    }
+
+    fun testAiConnection(baseUrl: String, apiKey: String, model: String) {
+        _aiLoading.value = true
+        _aiError.value = null
+        viewModelScope.launch {
+            aiService.testConnection(baseUrl, apiKey, model)
+                .onSuccess { emitMessage("连接成功: ${it.take(30)}") }
+                .onFailure { emitMessage("连接失败: ${it.message}") }
+            _aiLoading.value = false
+        }
+    }
+
+    fun runAiSkill(skill: AiSkill, prompt: String, metadataContext: String?) {
+        val p = prefs.value
+        if (!p.aiEnabled || p.aiBaseUrl.isBlank()) {
+            _aiError.value = "请先在设置中开启并配置 AI 接口"
+            return
+        }
+        _aiLoading.value = true
+        _aiError.value = null
+        viewModelScope.launch {
+            aiService.runSkill(p.aiBaseUrl, p.aiApiKey, p.aiModel, skill, prompt, metadataContext)
+                .onSuccess { _aiResponse.value = it }
+                .onFailure { _aiError.value = it.message ?: "请求失败" }
+            _aiLoading.value = false
+        }
+    }
+
+    fun addCustomAiSkill(name: String, systemPrompt: String) {
+        viewModelScope.launch {
+            val next = aiSkills.value + AiSkill(
+                id = "custom_${UUID.randomUUID().toString().take(6)}",
+                name = name.trim(),
+                systemPrompt = systemPrompt.trim(),
+                isBuiltIn = false,
+                enabled = true
+            )
+            prefsRepo.setAiSkillsJson(AiAssistantService.serializeSkills(next))
+            emitMessage("已添加 Skill: ${name.trim()}")
+        }
+    }
+
+    fun toggleAiSkill(id: String) {
+        viewModelScope.launch {
+            val next = aiSkills.value.map { if (it.id == id) it.copy(enabled = !it.enabled) else it }
+            prefsRepo.setAiSkillsJson(AiAssistantService.serializeSkills(next))
+        }
+    }
+
+    fun deleteAiSkill(id: String) {
+        viewModelScope.launch {
+            val next = aiSkills.value.filterNot { it.id == id && !it.isBuiltIn }
+            prefsRepo.setAiSkillsJson(AiAssistantService.serializeSkills(next))
         }
     }
 

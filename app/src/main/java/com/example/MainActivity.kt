@@ -45,10 +45,12 @@ object Routes {
     const val COLLECTIONS = "collections"
     const val FILES = "files"
     const val AUDIT = "audit"
+    const val TOOLS = "tools"
     const val TRANSFER = "transfer"
     const val SEARCH = "search"
     const val SETTINGS = "settings"
     const val BATCH_RENAME = "batch_rename"
+    const val AI_ASSISTANT = "ai_assistant"
 }
 
 class MainActivity : ComponentActivity() {
@@ -135,14 +137,25 @@ private fun FolioVaultRoot(
     val pendingIntakeCount by vm.pendingIntakeCount.collectAsState()
     val prefs by vm.prefs.collectAsState()
     val previewModal by vm.previewModal.collectAsState()
+    val selectedCollection by vm.selectedCollection.collectAsState()
     val conflictDialog by vm.conflictDialog.collectAsState()
     val incomingPrompt by vm.incomingTransferPrompt.collectAsState()
+    val unfinishedTxs by vm.unfinishedTransactions.collectAsState()
     val archivePasswords by vm.archivePasswords.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val hasModalOverlay = previewModal != null || selectedCollection != null ||
+        conflictDialog != null || incomingPrompt != null || unfinishedTxs.isNotEmpty()
+    val currentHasOverlay by rememberUpdatedState(hasModalOverlay)
     LaunchedEffect(Unit) {
         vm.snackbar.collect { msg ->
-            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+            // When any AlertDialog/Dialog window is open, Activity Snackbar renders BEHIND it!
+            // Route transient feedback to Toast so it always appears on top of the active dialog.
+            if (currentHasOverlay) {
+                android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show()
+            } else {
+                snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+            }
         }
     }
 
@@ -198,7 +211,7 @@ private fun FolioVaultRoot(
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
     }
 
-    val showBottomBar = currentRoute in setOf(Routes.COLLECTIONS, Routes.FILES, Routes.AUDIT, Routes.TRANSFER)
+    val showBottomBar = currentRoute in setOf(Routes.COLLECTIONS, Routes.FILES, Routes.AUDIT, Routes.TOOLS, Routes.TRANSFER)
 
     LaunchedEffect(prefs.collectionsEnabled, currentRoute) {
         if (!prefs.collectionsEnabled && currentRoute == Routes.COLLECTIONS) {
@@ -255,6 +268,18 @@ private fun FolioVaultRoot(
                         modifier = Modifier.testTag("nav_audit")
                     )
                     NavigationBarItem(
+                        selected = currentRoute == Routes.TOOLS,
+                        onClick = { navController.navigate(Routes.TOOLS) { launchSingleTop = true } },
+                        icon = {
+                            Icon(
+                                if (currentRoute == Routes.TOOLS) Icons.Filled.Build else Icons.Outlined.Build,
+                                contentDescription = "工具"
+                            )
+                        },
+                        label = { Text("工具") },
+                        modifier = Modifier.testTag("nav_tools")
+                    )
+                    NavigationBarItem(
                         selected = currentRoute == Routes.TRANSFER,
                         onClick = { navController.navigate(Routes.TRANSFER) { launchSingleTop = true } },
                         icon = {
@@ -281,8 +306,14 @@ private fun FolioVaultRoot(
                     CollectionsScreen(
                         vm = vm,
                         onOpenSearch = { navController.navigate(Routes.SEARCH) },
-                        onOpenSettings = { navController.navigate(Routes.SETTINGS) },
-                        onOpenTasks = { navController.navigate(Routes.SETTINGS) },
+                        onOpenSettings = {
+                            vm.requestSettingsTab(0)
+                            navController.navigate(Routes.SETTINGS)
+                        },
+                        onOpenTasks = {
+                            vm.requestSettingsTab(3)
+                            navController.navigate(Routes.SETTINGS)
+                        },
                         onOpenBatchRename = { nodes, colName ->
                             vm.prepareBatchRename(nodes, colName)
                             navController.navigate(Routes.BATCH_RENAME)
@@ -306,10 +337,45 @@ private fun FolioVaultRoot(
                             navController.navigate(Routes.BATCH_RENAME)
                         },
                         onJumpToAuditDuplicates = {
+                            vm.requestAuditTab(3)
                             navController.navigate(Routes.AUDIT) { launchSingleTop = true }
                         },
                         onJumpToTransfer = {
                             navController.navigate(Routes.TRANSFER) { launchSingleTop = true }
+                        }
+                    )
+                }
+                composable(Routes.TOOLS) {
+                    ToolsScreen(
+                        vm = vm,
+                        onOpenBatchRename = {
+                            vm.prepareBatchRename(emptyList(), null)
+                            navController.navigate(Routes.BATCH_RENAME)
+                        },
+                        onOpenAuditTab = { tabIdx ->
+                            vm.requestAuditTab(tabIdx)
+                            navController.navigate(Routes.AUDIT) { launchSingleTop = true }
+                        },
+                        onOpenSettingsTab = { tabIdx ->
+                            vm.requestSettingsTab(tabIdx)
+                            navController.navigate(Routes.SETTINGS)
+                        },
+                        onOpenAiAssistant = {
+                            navController.navigate(Routes.AI_ASSISTANT)
+                        }
+                    )
+                }
+                composable(Routes.AI_ASSISTANT) {
+                    AiAssistantScreen(
+                        vm = vm,
+                        onBack = { navController.popBackStack() },
+                        onOpenAiSettings = {
+                            vm.requestSettingsTab(0)
+                            navController.navigate(Routes.SETTINGS)
+                        },
+                        onRunSearchQuery = { q ->
+                            vm.setPendingSearchQuery(q)
+                            navController.navigate(Routes.SEARCH)
                         }
                     )
                 }
@@ -399,8 +465,6 @@ private fun FolioVaultRoot(
             }
         }
     }
-
-    val unfinishedTxs by vm.unfinishedTransactions.collectAsState()
 
     // Global Modals
     previewModal?.let { modal ->
