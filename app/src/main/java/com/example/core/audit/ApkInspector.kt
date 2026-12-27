@@ -8,15 +8,18 @@ import android.os.Build
 import android.os.Environment
 import com.example.core.backend.IoDispatchers
 import com.example.core.database.AppDatabase
+import com.example.core.model.ApkInstallStatus
 import com.example.core.model.ApkPackageInfo
+import com.example.core.resolver.MetadataSampler
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
 
 /**
- * Play-compliant APK Inspector & Backup manager:
- * - Scans local .apk files from indexed storage & Download folder
- * - Queries only ACTION_MAIN LAUNCHER visible apps per AndroidManifest <queries> (no QUERY_ALL_PACKAGES)
+ * APK Inspector & Backup manager:
+ * - Queries installed launcher apps first to compare versionCode
+ * - Recursively scans Download/Documents/FileIndex for .apk/.apks/.xapk/.aab
+ * - Classifies each local installer as: NOT_INSTALLED / NEWER_VERSION / ALREADY_INSTALLED / OLDER_VERSION / DUPLICATE
  */
 class ApkInspector(
     private val context: Context,
@@ -24,21 +27,10 @@ class ApkInspector(
 ) {
     suspend fun scanApks(): List<ApkPackageInfo> = withContext(IoDispatchers.scan) {
         val pm = context.packageManager
-        val results = mutableListOf<ApkPackageInfo>()
+        val installedList = mutableListOf<ApkPackageInfo>()
+        val installedVersionByPkg = mutableMapOf<String, Long>()
+        val localList = mutableListOf<ApkPackageInfo>()
         val seenPaths = mutableSetOf<String>()
-
-        // 1. Local .apk files in FileIndex + Download
-        val localApkFiles = db.fileIndexDao().getAllFilesSync()
-            .filter { it.ext.equals("apk", ignoreCase = true) }
-            .map { File(it.path) }
-            .toMutableList()
-
-        val dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        if (dlDir != null && dlDir.isDirectory && dlDir.canRead()) {
-            dlDir.listFiles()?.filter { it.isFile && it.name.endsWith(".apk", ignoreCase = true) }?.forEach {
-                localApkFiles.add(it)
-            }
-        }
 
         val sigFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             PackageManager.GET_SIGNING_CERTIFICATES
@@ -47,36 +39,7 @@ class ApkInspector(
             PackageManager.GET_SIGNATURES
         }
 
-        for (file in localApkFiles) {
-            if (!file.exists() || !seenPaths.add(file.absolutePath)) continue
-            runCatching {
-                @Suppress("DEPRECATION")
-                val pkgInfo = pm.getPackageArchiveInfo(file.absolutePath, sigFlag)
-                val appLabel = pkgInfo?.applicationInfo?.let { ai ->
-                    ai.sourceDir = file.absolutePath
-                    ai.publicSourceDir = file.absolutePath
-                    runCatching { pm.getApplicationLabel(ai).toString() }.getOrNull()
-                } ?: file.nameWithoutExtension
-                val verCode = if (pkgInfo != null) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfo.longVersionCode
-                    else @Suppress("DEPRECATION") pkgInfo.versionCode.toLong()
-                } else 0L
-                results.add(
-                    ApkPackageInfo(
-                        name = appLabel,
-                        packageName = pkgInfo?.packageName ?: "未知包名",
-                        versionName = pkgInfo?.versionName ?: "-",
-                        versionCode = verCode,
-                        sizeBytes = file.length(),
-                        filePath = file.absolutePath,
-                        signatureSha256 = extractCertSha256(pkgInfo),
-                        isInstalledApp = false
-                    )
-                )
-            }
-        }
-
-        // 2. Visible launcher apps via Play-compliant <queries> ACTION_MAIN + CATEGORY_LAUNCHER
+        // 1. Collect visible installed apps first so we can classify local APKs accurately
         runCatching {
             val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -100,8 +63,9 @@ class ApkInspector(
                     val apkFile = File(srcPath)
                     val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfo.longVersionCode
                     else @Suppress("DEPRECATION") pkgInfo.versionCode.toLong()
+                    installedVersionByPkg[pkg] = verCode
                     val label = pkgInfo.applicationInfo?.let { pm.getApplicationLabel(it).toString() } ?: pkg
-                    results.add(
+                    installedList.add(
                         ApkPackageInfo(
                             name = label,
                             packageName = pkg,
@@ -110,14 +74,122 @@ class ApkInspector(
                             sizeBytes = if (apkFile.exists()) apkFile.length() else 0L,
                             filePath = srcPath,
                             signatureSha256 = extractCertSha256(pkgInfo),
-                            isInstalledApp = true
+                            isInstalledApp = true,
+                            modified = if (apkFile.exists()) apkFile.lastModified() else 0L,
+                            installStatus = ApkInstallStatus.INSTALLED_APP,
+                            installedVersionCode = verCode
                         )
                     )
                 }
             }
         }
 
-        results
+        // 2. Collect local installer files from FileIndex + recursive Download/Documents scan
+        val candidateFiles = mutableListOf<File>()
+        db.fileIndexDao().getAllFilesSync()
+            .filter { it.ext.lowercase() in MetadataSampler.apkExts }
+            .forEach { candidateFiles.add(File(it.path)) }
+
+        val publicDirs = listOfNotNull(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+        )
+        for (dir in publicDirs) {
+            if (!dir.exists() || !dir.isDirectory || !dir.canRead()) continue
+            runCatching {
+                dir.walkTopDown()
+                    .maxDepth(4)
+                    .onEnter { it.name != ".mng_trash" && it.name != ".mng_trash_fallback" }
+                    .filter { it.isFile && MetadataSampler.isApk(it.name) }
+                    .take(500)
+                    .forEach { candidateFiles.add(it) }
+            }
+        }
+
+        val parsedLocals = mutableListOf<ApkPackageInfo>()
+        for (file in candidateFiles) {
+            if (!file.exists() || !file.isFile || !seenPaths.add(file.absolutePath)) continue
+            val isStandardApk = file.extension.equals("apk", ignoreCase = true)
+            val pkgInfo = if (isStandardApk) {
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageArchiveInfo(file.absolutePath, sigFlag)
+                }.getOrNull()
+            } else null
+
+            val appLabel = pkgInfo?.applicationInfo?.let { ai ->
+                ai.sourceDir = file.absolutePath
+                ai.publicSourceDir = file.absolutePath
+                runCatching { pm.getApplicationLabel(ai).toString() }.getOrNull()
+            } ?: file.nameWithoutExtension
+
+            val verCode = if (pkgInfo != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfo.longVersionCode
+                else @Suppress("DEPRECATION") pkgInfo.versionCode.toLong()
+            } else 0L
+
+            val pkgName = pkgInfo?.packageName ?: "未知包名"
+            val installedVer = if (pkgInfo != null) {
+                installedVersionByPkg[pkgName] ?: lookupInstalledVersionFallback(pm, pkgName)
+            } else null
+
+            val status = when {
+                installedVer == null -> ApkInstallStatus.NOT_INSTALLED
+                verCode > installedVer -> ApkInstallStatus.NEWER_VERSION
+                verCode == installedVer -> ApkInstallStatus.ALREADY_INSTALLED
+                else -> ApkInstallStatus.OLDER_VERSION
+            }
+
+            parsedLocals.add(
+                ApkPackageInfo(
+                    name = appLabel,
+                    packageName = pkgName,
+                    versionName = pkgInfo?.versionName ?: file.extension.uppercase(),
+                    versionCode = verCode,
+                    sizeBytes = file.length(),
+                    filePath = file.absolutePath,
+                    signatureSha256 = extractCertSha256(pkgInfo),
+                    isInstalledApp = false,
+                    modified = file.lastModified(),
+                    installStatus = status,
+                    installedVersionCode = installedVer
+                )
+            )
+        }
+
+        // 3. Mark duplicate local installers (same packageName + versionCode, keep newest modified file)
+        val byPkgVer = parsedLocals
+            .filter { it.packageName != "未知包名" && it.versionCode > 0L }
+            .groupBy { "${it.packageName}::${it.versionCode}" }
+        val dupPaths = mutableSetOf<String>()
+        for ((_, group) in byPkgVer) {
+            if (group.size >= 2) {
+                val keep = group.maxByOrNull { it.modified }
+                group.filter { it.filePath != keep?.filePath }.forEach { dupPaths.add(it.filePath) }
+            }
+        }
+
+        localList += parsedLocals.map { info ->
+            if (info.filePath in dupPaths) info.copy(installStatus = ApkInstallStatus.DUPLICATE) else info
+        }.sortedWith(
+            compareBy<ApkPackageInfo> { it.isSafeToClean } // actionable items stay clear; filterable in UI
+                .thenByDescending { it.modified }
+        )
+
+        localList + installedList.sortedBy { it.name.lowercase() }
+    }
+
+    private fun lookupInstalledVersionFallback(pm: PackageManager, pkg: String): Long? {
+        return runCatching {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(pkg, 0)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
+            else @Suppress("DEPRECATION") info.versionCode.toLong()
+        }.getOrNull()
     }
 
     suspend fun backupApk(info: ApkPackageInfo): Result<File> = withContext(IoDispatchers.heavy) {
@@ -126,8 +198,14 @@ class ApkInspector(
             if (!src.exists() || !src.canRead()) {
                 throw IllegalStateException("无法读取源 APK 文件")
             }
-            val outDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "ApkBackups")
-                .apply { mkdirs() }
+            val publicDl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val publicBackupDir = publicDl?.let { File(it, "ApkBackups") }
+            val outDir = if (publicBackupDir != null && (publicBackupDir.exists() || publicBackupDir.mkdirs()) && publicBackupDir.canWrite()) {
+                publicBackupDir
+            } else {
+                File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "ApkBackups")
+                    .apply { mkdirs() }
+            }
             val safeName = "${info.name}_${info.versionName}".replace(Regex("""[/\\:*?"<>|]"""), "_")
             val dst = File(outDir, "$safeName.apk")
             src.inputStream().use { ins -> dst.outputStream().use { os -> ins.copyTo(os) } }
@@ -148,5 +226,34 @@ class ApkInspector(
         if (sigBytes == null) return "无签名信息"
         val digest = MessageDigest.getInstance("SHA-256").digest(sigBytes)
         return digest.joinToString(":") { "%02X".format(it) }.take(47)
+    }
+
+    companion object {
+        /** Pure helper for unit-testing local APK classification & duplicate detection. */
+        fun classifyLocalApks(
+            rawLocals: List<ApkPackageInfo>,
+            installedVersions: Map<String, Long>
+        ): List<ApkPackageInfo> {
+            val withStatus = rawLocals.map { item ->
+                val instVer = if (item.packageName != "未知包名") installedVersions[item.packageName] else null
+                val status = when {
+                    instVer == null -> ApkInstallStatus.NOT_INSTALLED
+                    item.versionCode > instVer -> ApkInstallStatus.NEWER_VERSION
+                    item.versionCode == instVer -> ApkInstallStatus.ALREADY_INSTALLED
+                    else -> ApkInstallStatus.OLDER_VERSION
+                }
+                item.copy(installStatus = status, installedVersionCode = instVer)
+            }
+            val dupPaths = mutableSetOf<String>()
+            withStatus.filter { it.packageName != "未知包名" && it.versionCode > 0L }
+                .groupBy { "${it.packageName}::${it.versionCode}" }
+                .values
+                .filter { it.size >= 2 }
+                .forEach { grp ->
+                    val keep = grp.maxByOrNull { it.modified }
+                    grp.filter { it.filePath != keep?.filePath }.forEach { dupPaths.add(it.filePath) }
+                }
+            return withStatus.map { if (it.filePath in dupPaths) it.copy(installStatus = ApkInstallStatus.DUPLICATE) else it }
+        }
     }
 }

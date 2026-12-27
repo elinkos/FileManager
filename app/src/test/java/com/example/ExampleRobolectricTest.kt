@@ -573,4 +573,53 @@ class ExampleRobolectricTest {
         assertEquals(skills.size, restored.size)
         assertEquals(skills.first().name, restored.first().name)
     }
+
+    @Test
+    fun storageAuditService_excludesApksFromCleanupAndCaptures12MbLargeFile() = runTest {
+        val dir = tmp.newFolder("audit_fix")
+        val apkFile = File(dir, "keep_me.apk").apply { writeBytes(ByteArray(1024)) }
+        val tmpFile = File(dir, "junk.tmp").apply { writeBytes(ByteArray(2048)) }
+        val emptyFile = File(dir, "zero.txt").apply { writeBytes(ByteArray(0)) }
+        val twelveMb = 12L * 1024 * 1024
+        val bigFile = File(dir, "movie_clip.mp4").apply { writeBytes(ByteArray(16)) }
+
+        val entries = listOf(
+            FileIndexEntity(
+                path = apkFile.absolutePath, parentPath = dir.absolutePath, name = apkFile.name,
+                ext = "apk", isDirectory = false, size = apkFile.length(), modified = apkFile.lastModified(),
+                mimeType = "application/vnd.android.package-archive", isHidden = false
+            ),
+            FileIndexEntity(
+                path = tmpFile.absolutePath, parentPath = dir.absolutePath, name = tmpFile.name,
+                ext = "tmp", isDirectory = false, size = tmpFile.length(), modified = tmpFile.lastModified(),
+                mimeType = "application/octet-stream", isHidden = false
+            ),
+            FileIndexEntity(
+                path = emptyFile.absolutePath, parentPath = dir.absolutePath, name = emptyFile.name,
+                ext = "txt", isDirectory = false, size = 0L, modified = emptyFile.lastModified(),
+                mimeType = "text/plain", isHidden = false
+            ),
+            FileIndexEntity(
+                path = bigFile.absolutePath, parentPath = dir.absolutePath, name = bigFile.name,
+                ext = "mp4", isDirectory = false, size = twelveMb, modified = bigFile.lastModified(),
+                mimeType = "video/mp4", isHidden = false
+            )
+        )
+        db.fileIndexDao().upsertAll(entries)
+
+        val audit = com.example.core.audit.StorageAuditService(db)
+        val candidates = audit.findCleanupCandidates()
+        assertFalse(candidates.any { it.name == "keep_me.apk" })
+        assertTrue(candidates.any { it.name == "junk.tmp" })
+        assertTrue(candidates.any { it.name == "zero.txt" })
+
+        val snapId = audit.runFullAudit().getOrThrow()
+        val large10 = db.auditDao().observeLargeItems(snapId, 10L * 1024 * 1024).first()
+        assertEquals(1, large10.size)
+        assertEquals("movie_clip.mp4", large10.first().displayName)
+
+        val flat = audit.findLargeSingleFiles(10L * 1024 * 1024)
+        assertEquals(1, flat.size)
+        assertEquals("movie_clip.mp4", flat.first().displayName)
+    }
 }

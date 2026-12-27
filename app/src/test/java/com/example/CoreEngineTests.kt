@@ -240,5 +240,32 @@ class CoreEngineTests {
         assertTrue(inspection.entries.first().path.contains("中文漫画"))
         assertTrue(inspection.entries.first().name.contains("初遇"))
     }
+
+    @Test
+    fun apkInspector_classifiesVersionsAndDuplicatesCorrectly() {
+        val raw = listOf(
+            ApkPackageInfo("NewApp", "com.example.new", "1.0", 10, 1000L, "/dl/new.apk", "sig", modified = 100L),
+            ApkPackageInfo("UpApp", "com.example.up", "2.0", 20, 1000L, "/dl/up_v2.apk", "sig", modified = 200L),
+            ApkPackageInfo("SameApp", "com.example.same", "1.0", 10, 1000L, "/dl/same_old_file.apk", "sig", modified = 100L),
+            ApkPackageInfo("SameApp", "com.example.same", "1.0", 10, 1000L, "/dl/same_new_file.apk", "sig", modified = 300L),
+            ApkPackageInfo("OldApp", "com.example.old", "0.9", 5, 1000L, "/dl/old.apk", "sig", modified = 150L)
+        )
+        val installed = mapOf(
+            "com.example.up" to 15L,
+            "com.example.same" to 10L,
+            "com.example.old" to 12L
+        )
+        val out = com.example.core.audit.ApkInspector.classifyLocalApks(raw, installed).associateBy { it.filePath }
+        assertEquals(ApkInstallStatus.NOT_INSTALLED, out["/dl/new.apk"]!!.installStatus)
+        assertFalse(out["/dl/new.apk"]!!.isSafeToClean)
+        assertEquals(ApkInstallStatus.NEWER_VERSION, out["/dl/up_v2.apk"]!!.installStatus)
+        assertFalse(out["/dl/up_v2.apk"]!!.isSafeToClean)
+        assertEquals(ApkInstallStatus.DUPLICATE, out["/dl/same_old_file.apk"]!!.installStatus)
+        assertTrue(out["/dl/same_old_file.apk"]!!.isSafeToClean)
+        assertEquals(ApkInstallStatus.ALREADY_INSTALLED, out["/dl/same_new_file.apk"]!!.installStatus)
+        assertTrue(out["/dl/same_new_file.apk"]!!.isSafeToClean)
+        assertEquals(ApkInstallStatus.OLDER_VERSION, out["/dl/old.apk"]!!.installStatus)
+        assertTrue(out["/dl/old.apk"]!!.isSafeToClean)
+    }
 }
 

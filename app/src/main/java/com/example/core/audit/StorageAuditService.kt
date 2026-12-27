@@ -79,7 +79,7 @@ class StorageAuditService(private val db: AppDatabase) {
      * - Uses deterministic sampling for >4GB files
      */
     suspend fun runFullAudit(
-        largeThresholdBytes: Long = 20L * 1024 * 1024,
+        largeThresholdBytes: Long = 10L * 1024 * 1024,
         oldDownloadDays: Int = 30
     ): Result<Long> = withContext(IoDispatchers.heavy) {
         runCatching {
@@ -265,25 +265,60 @@ class StorageAuditService(private val db: AppDatabase) {
         }
     }
 
+    suspend fun findLargeSingleFiles(
+        minBytes: Long = 10L * 1024 * 1024,
+        oldDownloadDays: Int = 30
+    ): List<StorageLargeItemEntity> = withContext(IoDispatchers.scan) {
+        val now = System.currentTimeMillis()
+        val oldCutoff = now - oldDownloadDays * 24L * 3600L * 1000L
+        db.fileIndexDao().getAllFilesSync()
+            .asSequence()
+            .filter { f ->
+                f.size >= minBytes &&
+                    !f.path.contains("/.mng_trash/") &&
+                    !f.path.contains("/.mng_trash_fallback/")
+            }
+            .sortedByDescending { it.size }
+            .take(300)
+            .map { f ->
+                StorageLargeItemEntity(
+                    id = -f.id,
+                    snapshotId = 0L,
+                    collectionId = f.collectionId,
+                    fileIndexId = f.id,
+                    displayName = f.name,
+                    path = f.path,
+                    sizeBytes = f.size,
+                    memberCount = 1,
+                    isOldDownload = f.path.contains("/Download", ignoreCase = true) && f.modified < oldCutoff,
+                    modified = f.modified
+                )
+            }
+            .toList()
+    }
+
     suspend fun findCleanupCandidates(): List<CleanupCandidate> = withContext(IoDispatchers.scan) {
         val entries = db.fileIndexDao().getAllEntriesSync()
         val list = mutableListOf<CleanupCandidate>()
         val junkExts = setOf("tmp", "log", "bak")
         for (e in entries) {
+            if (e.path.contains("/.mng_trash/") || e.path.contains("/.mng_trash_fallback/")) continue
             val f = File(e.path)
             if (!f.exists()) continue
             when {
                 !e.isDirectory && e.size == 0L && e.name != ".nomedia" ->
                     list.add(CleanupCandidate(e.path, e.name, 0L, false, "0 字节空文件", e.modified))
-                !e.isDirectory && e.ext in junkExts ->
+                !e.isDirectory && e.ext.lowercase() in junkExts ->
                     list.add(CleanupCandidate(e.path, e.name, e.size, false, "临时/日志残留", e.modified))
-                !e.isDirectory && e.ext == "apk" ->
-                    list.add(CleanupCandidate(e.path, e.name, e.size, false, "APK 安装包", e.modified))
                 e.isDirectory && (f.list()?.isEmpty() == true) && !e.name.startsWith(".") ->
                     list.add(CleanupCandidate(e.path, e.name, 0L, true, "空文件夹", e.modified))
             }
         }
-        list.take(200)
+        list.sortedWith(
+            compareByDescending<CleanupCandidate> { it.size }
+                .thenBy { it.category }
+                .thenBy { it.name.lowercase() }
+        ).take(300)
     }
 
     suspend fun findDuplicatesInScope(

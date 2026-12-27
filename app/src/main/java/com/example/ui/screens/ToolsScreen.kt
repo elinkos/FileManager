@@ -40,7 +40,7 @@ fun ToolsScreen(
     val tasks by vm.taskQueue.tasks.collectAsState()
     val plans by vm.organizePlans.collectAsState()
     val passwords by vm.archivePasswords.collectAsState()
-    val apkCount = vm.apkPackages.collectAsState().value.size
+    val apkCount = vm.apkPackages.collectAsState().value.count { !it.isInstalledApp }
 
     val entries = buildList {
         add(ToolEntry("rename", "批量更名", "规则与后缀修复", Icons.Default.DriveFileRenameOutline, onClick = onOpenBatchRename))

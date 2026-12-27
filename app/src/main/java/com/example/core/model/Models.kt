@@ -225,6 +225,15 @@ data class ArchivePackOptions(
     val includeHidden: Boolean = false
 )
 
+enum class ApkInstallStatus(val displayName: String) {
+    INSTALLED_APP("已安装应用"),
+    NOT_INSTALLED("未安装"),
+    ALREADY_INSTALLED("已装同版"),
+    OLDER_VERSION("旧版本"),
+    NEWER_VERSION("可升级"),
+    DUPLICATE("重复包")
+}
+
 @Immutable
 data class ApkPackageInfo(
     val name: String,
@@ -234,8 +243,18 @@ data class ApkPackageInfo(
     val sizeBytes: Long,
     val filePath: String,
     val signatureSha256: String,
-    val isInstalledApp: Boolean = false
-)
+    val isInstalledApp: Boolean = false,
+    val modified: Long = 0L,
+    val installStatus: ApkInstallStatus = if (isInstalledApp) ApkInstallStatus.INSTALLED_APP else ApkInstallStatus.NOT_INSTALLED,
+    val installedVersionCode: Long? = null
+) {
+    val isSafeToClean: Boolean
+        get() = !isInstalledApp && installStatus in setOf(
+            ApkInstallStatus.ALREADY_INSTALLED,
+            ApkInstallStatus.OLDER_VERSION,
+            ApkInstallStatus.DUPLICATE
+        )
+}
 
 @Immutable
 data class LocalSendPeer(

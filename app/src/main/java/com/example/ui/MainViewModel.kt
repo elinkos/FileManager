@@ -206,6 +206,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (snap == null) flowOf(emptyList()) else db.auditDao().observeLargeItems(snap.id, min)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val _largeFlatRefreshTick = MutableStateFlow(0)
+    val largeFlatItems: StateFlow<List<StorageLargeItemEntity>> = combine(
+        latestSnapshot,
+        _largeThresholdBytes,
+        _largeFlatRefreshTick
+    ) { snap, min, _ -> snap to min }.flatMapLatest { (_, min) ->
+        flow { emit(auditService.findLargeSingleFiles(min)) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val duplicateGroups: StateFlow<List<StorageDuplicateGroupEntity>> = latestSnapshot
         .flatMapLatest { snap ->
             if (snap == null) flowOf(emptyList()) else db.auditDao().observeDuplicateGroups(snap.id)
@@ -1471,10 +1480,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _largeThresholdBytes.value = bytes
     }
 
+    fun openLargeItem(item: StorageLargeItemEntity) {
+        if (item.collectionId != null && item.fileIndexId == null) {
+            selectCollection(item.collectionId)
+            return
+        }
+        val f = File(item.path)
+        if (!f.exists()) {
+            emitMessage("文件已不存在，请重新执行分析")
+            return
+        }
+        openNodePreview(
+            FileNode(
+                ref = FileRef(BackendType.LOCAL, f.absolutePath),
+                parentPath = f.parentFile?.absolutePath ?: "",
+                name = f.name,
+                isDirectory = f.isDirectory,
+                size = if (f.isFile) f.length() else item.sizeBytes,
+                modified = f.lastModified(),
+                mimeType = if (f.isDirectory) "vnd.android.document/directory" else LocalFileBackend.guessMime(f.name),
+                collectionId = item.collectionId
+            )
+        )
+    }
+
     fun runAuditScan() {
         taskQueue.launchTask(TaskType.AUDIT, "执行空间分析与三阶段查重") { update ->
+            if (db.fileIndexDao().getAllFilesSync().isEmpty()) {
+                update("首次运行，正在建立文件索引...", 0, 4)
+                val roots = buildScanRoots()
+                scannerEngine.scanRoots(roots) { dirs, path ->
+                    update("建立索引: 已扫 $dirs 个目录 · ${path.substringAfterLast('/')}", 0, 4)
+                }
+            }
             update("正在统计卷容量与物理/逻辑占用...", 1, 4)
             auditService.runFullAudit().getOrThrow()
+            _largeFlatRefreshTick.value += 1
             update("正在扫描空文件与残留...", 2, 4)
             _cleanupCandidates.value = auditService.findCleanupCandidates()
             update("正在检查安装包与签名指纹...", 3, 4)
@@ -1488,14 +1529,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun scanApksOnly() {
         viewModelScope.launch {
             _apkPackages.value = apkInspector.scanApks()
-            emitMessage("已扫描 ${_apkPackages.value.size} 个应用安装包")
+            val localCount = _apkPackages.value.count { !it.isInstalledApp }
+            val cleanable = _apkPackages.value.count { it.isSafeToClean }
+            emitMessage("发现 $localCount 个本地安装包（可清理 $cleanable 个）")
+        }
+    }
+
+    fun deleteLargeItems(items: List<StorageLargeItemEntity>) {
+        if (items.isEmpty()) return
+        taskQueue.launchTask(TaskType.FILE_OP, "清理大文件") { update ->
+            var ok = 0
+            var fail = 0
+            items.forEachIndexed { idx, item ->
+                update("移入回收站: ${item.displayName}", idx, items.size)
+                val f = File(item.path)
+                if (!f.exists()) {
+                    fail++
+                    return@forEachIndexed
+                }
+                val isDir = f.isDirectory
+                val node = FileNode(
+                    ref = FileRef(BackendType.LOCAL, f.absolutePath),
+                    parentPath = f.parentFile?.absolutePath ?: "",
+                    name = f.name,
+                    isDirectory = isDir,
+                    size = if (isDir) item.sizeBytes else f.length(),
+                    modified = f.lastModified(),
+                    mimeType = if (isDir) "vnd.android.document/directory" else LocalFileBackend.guessMime(f.name),
+                    collectionId = item.collectionId
+                )
+                val res = trashManager.moveToTrash(node, item.collectionId)
+                if (res.isSuccess) ok++ else fail++
+            }
+            auditService.runFullAudit()
+            _largeFlatRefreshTick.value += 1
+            _cleanupCandidates.value = auditService.findCleanupCandidates()
+            refreshCategorySummaries()
+            refreshAllTabs()
+            if (fail == 0) emitMessage("已移入回收站 $ok 项")
+            else emitMessage("已移入回收站 $ok 项，失败或不存在 $fail 项")
+        }
+    }
+
+    fun deleteLocalApks(apks: List<ApkPackageInfo>) {
+        val locals = apks.filter { !it.isInstalledApp }
+        if (locals.isEmpty()) return
+        taskQueue.launchTask(TaskType.FILE_OP, "清理本地安装包") { update ->
+            var ok = 0
+            var fail = 0
+            locals.forEachIndexed { idx, apk ->
+                update("移入回收站: ${apk.name}", idx, locals.size)
+                val f = File(apk.filePath)
+                if (!f.exists()) {
+                    fail++
+                    return@forEachIndexed
+                }
+                val node = FileNode(
+                    ref = FileRef(BackendType.LOCAL, f.absolutePath),
+                    parentPath = f.parentFile?.absolutePath ?: "",
+                    name = f.name,
+                    isDirectory = false,
+                    size = f.length(),
+                    modified = f.lastModified(),
+                    mimeType = "application/vnd.android.package-archive"
+                )
+                val res = trashManager.moveToTrash(node, null)
+                if (res.isSuccess) ok++ else fail++
+            }
+            _apkPackages.value = apkInspector.scanApks()
+            _largeFlatRefreshTick.value += 1
+            _cleanupCandidates.value = auditService.findCleanupCandidates()
+            refreshCategorySummaries()
+            refreshAllTabs()
+            if (fail == 0) emitMessage("已将 $ok 个安装包移入回收站")
+            else emitMessage("已移入回收站 $ok 个，失败或不存在 $fail 个")
         }
     }
 
     fun backupApk(info: ApkPackageInfo) {
         viewModelScope.launch {
             apkInspector.backupApk(info)
-                .onSuccess { emitMessage("已导出 APK 备份: ${it.name}") }
+                .onSuccess { emitMessage("已导出 APK 备份: ${it.absolutePath}") }
                 .onFailure { emitMessage("APK 备份失败: ${it.message}") }
         }
     }
@@ -1503,48 +1617,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteDuplicateFiles(members: List<StorageDuplicateMemberEntity>) {
         if (members.isEmpty()) return
         taskQueue.launchTask(TaskType.FILE_OP, "安全清理重复文件") { update ->
+            var ok = 0
+            var fail = 0
             members.forEachIndexed { idx, m ->
                 update("移入回收站: ${m.fileName}", idx, members.size)
                 val f = File(m.filePath)
-                if (f.exists()) {
-                    val node = FileNode(
-                        ref = FileRef(BackendType.LOCAL, f.absolutePath),
-                        parentPath = f.parentFile?.absolutePath ?: "",
-                        name = f.name,
-                        isDirectory = false,
-                        size = f.length(),
-                        modified = f.lastModified(),
-                        mimeType = LocalFileBackend.guessMime(f.name)
-                    )
-                    trashManager.moveToTrash(node, m.collectionId)
+                if (!f.exists()) {
+                    fail++
+                    return@forEachIndexed
                 }
+                val node = FileNode(
+                    ref = FileRef(BackendType.LOCAL, f.absolutePath),
+                    parentPath = f.parentFile?.absolutePath ?: "",
+                    name = f.name,
+                    isDirectory = false,
+                    size = f.length(),
+                    modified = f.lastModified(),
+                    mimeType = LocalFileBackend.guessMime(f.name)
+                )
+                if (trashManager.moveToTrash(node, m.collectionId).isSuccess) ok++ else fail++
             }
             auditService.runFullAudit()
-            emitMessage("已安全移入回收站 ${members.size} 个重复文件")
+            _largeFlatRefreshTick.value += 1
+            refreshCategorySummaries()
+            refreshAllTabs()
+            if (fail == 0) emitMessage("已安全移入回收站 $ok 个重复文件")
+            else emitMessage("已移入回收站 $ok 个，失败 $fail 个")
         }
     }
 
     fun cleanJunkCandidates(items: List<CleanupCandidate>) {
         if (items.isEmpty()) return
         taskQueue.launchTask(TaskType.FILE_OP, "清理空文件与残留") { update ->
+            var ok = 0
+            var fail = 0
             items.forEachIndexed { idx, item ->
                 update("移入回收站: ${item.name}", idx, items.size)
                 val f = File(item.path)
-                if (f.exists()) {
-                    val node = FileNode(
-                        ref = FileRef(BackendType.LOCAL, f.absolutePath),
-                        parentPath = f.parentFile?.absolutePath ?: "",
-                        name = f.name,
-                        isDirectory = item.isDirectory,
-                        size = item.size,
-                        modified = f.lastModified(),
-                        mimeType = if (item.isDirectory) "vnd.android.document/directory" else LocalFileBackend.guessMime(f.name)
-                    )
-                    trashManager.moveToTrash(node, null)
+                if (!f.exists()) {
+                    fail++
+                    return@forEachIndexed
                 }
+                val node = FileNode(
+                    ref = FileRef(BackendType.LOCAL, f.absolutePath),
+                    parentPath = f.parentFile?.absolutePath ?: "",
+                    name = f.name,
+                    isDirectory = item.isDirectory,
+                    size = item.size,
+                    modified = f.lastModified(),
+                    mimeType = if (item.isDirectory) "vnd.android.document/directory" else LocalFileBackend.guessMime(f.name)
+                )
+                if (trashManager.moveToTrash(node, null).isSuccess) ok++ else fail++
             }
             _cleanupCandidates.value = auditService.findCleanupCandidates()
-            emitMessage("已清理 ${items.size} 项至回收站")
+            _largeFlatRefreshTick.value += 1
+            refreshCategorySummaries()
+            refreshAllTabs()
+            if (fail == 0) emitMessage("已清理 $ok 项至回收站")
+            else emitMessage("已清理 $ok 项，失败或不存在 $fail 项")
         }
     }
 
