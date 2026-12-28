@@ -1215,6 +1215,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .filter { it.exists() && it.isDirectory && it.canRead() }
         if (customRoots.isNotEmpty()) return customRoots
 
+        return buildFullStorageRoots()
+    }
+
+    private fun buildFullStorageRoots(): List<File> {
         val ext = Environment.getExternalStorageDirectory()
         val app = getApplication<FolioVaultApp>()
         return if (ext.exists() && ext.canRead() && !ext.listFiles().isNullOrEmpty()) {
@@ -1508,7 +1512,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         taskQueue.launchTask(TaskType.AUDIT, "执行空间分析与三阶段查重") { update ->
             if (db.fileIndexDao().getAllFilesSync().isEmpty()) {
                 update("首次运行，正在建立文件索引...", 0, 4)
-                val roots = buildScanRoots()
+                val roots = buildFullStorageRoots()
                 scannerEngine.scanRoots(roots) { dirs, path ->
                     update("建立索引: 已扫 $dirs 个目录 · ${path.substringAfterLast('/')}", 0, 4)
                 }
@@ -1559,7 +1563,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     collectionId = item.collectionId
                 )
                 val res = trashManager.moveToTrash(node, item.collectionId)
-                if (res.isSuccess) ok++ else fail++
+                if (res.isSuccess) {
+                    if (item.collectionId != null && item.fileIndexId == null) {
+                        db.collectionDao().updateStatus(item.collectionId, CollectionStatus.MISSING)
+                    }
+                    ok++
+                } else {
+                    fail++
+                }
             }
             auditService.runFullAudit()
             _largeFlatRefreshTick.value += 1

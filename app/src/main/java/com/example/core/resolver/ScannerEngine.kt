@@ -109,8 +109,14 @@ class ScannerEngine(
                         }
                     }
 
-                    // Skip collection resolution entirely when user disabled the Collections feature
+                    // Skip collection resolution when disabled or outside configured collectionScanRoots
                     if (!prefs.collectionsEnabled) continue
+                    if (prefs.collectionScanRoots.isNotEmpty() &&
+                        prefs.collectionScanRoots.none { root ->
+                            val clean = root.trimEnd('/')
+                            dir.absolutePath == clean || dir.absolutePath.startsWith("$clean/")
+                        }
+                    ) continue
 
                     // Check existing user-locked/confirmed collection protection
                     val existing = existingCollections[dir.absolutePath]

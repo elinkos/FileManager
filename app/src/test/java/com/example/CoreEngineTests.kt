@@ -255,14 +255,20 @@ class CoreEngineTests {
             "com.example.same" to 10L,
             "com.example.old" to 12L
         )
-        val out = com.example.core.audit.ApkInspector.classifyLocalApks(raw, installed).associateBy { it.filePath }
+        val installedSigs = mapOf(
+            "com.example.up" to "other_sig",
+            "com.example.same" to "sig"
+        )
+        val out = com.example.core.audit.ApkInspector.classifyLocalApks(raw, installed, installedSigs).associateBy { it.filePath }
         assertEquals(ApkInstallStatus.NOT_INSTALLED, out["/dl/new.apk"]!!.installStatus)
         assertFalse(out["/dl/new.apk"]!!.isSafeToClean)
         assertEquals(ApkInstallStatus.NEWER_VERSION, out["/dl/up_v2.apk"]!!.installStatus)
+        assertTrue(out["/dl/up_v2.apk"]!!.signatureMismatch)
         assertFalse(out["/dl/up_v2.apk"]!!.isSafeToClean)
         assertEquals(ApkInstallStatus.DUPLICATE, out["/dl/same_old_file.apk"]!!.installStatus)
         assertTrue(out["/dl/same_old_file.apk"]!!.isSafeToClean)
         assertEquals(ApkInstallStatus.ALREADY_INSTALLED, out["/dl/same_new_file.apk"]!!.installStatus)
+        assertFalse(out["/dl/same_new_file.apk"]!!.signatureMismatch)
         assertTrue(out["/dl/same_new_file.apk"]!!.isSafeToClean)
         assertEquals(ApkInstallStatus.OLDER_VERSION, out["/dl/old.apk"]!!.installStatus)
         assertTrue(out["/dl/old.apk"]!!.isSafeToClean)

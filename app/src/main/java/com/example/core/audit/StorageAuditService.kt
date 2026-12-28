@@ -84,15 +84,21 @@ class StorageAuditService(private val db: AppDatabase) {
     ): Result<Long> = withContext(IoDispatchers.heavy) {
         runCatching {
             val vol = getPrimaryVolumeInfo()
-            val allFiles = db.fileIndexDao().getAllFilesSync()
+            val allFiles = db.fileIndexDao().getAllFilesSync().filter {
+                !it.path.contains("/.mng_trash/") &&
+                    !it.path.contains("/.mng_trash_fallback/") &&
+                    File(it.path).exists()
+            }
             val allCollections = db.collectionDao().getAllSync()
             val activeCollections = allCollections.filter {
-                it.status == CollectionStatus.CONFIRMED || it.status == CollectionStatus.LOCKED
+                (it.status == CollectionStatus.CONFIRMED || it.status == CollectionStatus.LOCKED) &&
+                    File(it.sourcePath).exists()
             }
 
             // Only sum leaf collections to prevent parent-child double counting
             val parentIds = activeCollections.mapNotNull { it.parentCollectionId }.toSet()
             val leafCollections = activeCollections.filter { it.id !in parentIds }
+            val coveredCollectionIds = leafCollections.map { it.id }.toSet()
             val logicalCollectionBytes = leafCollections.sumOf { it.totalSize }
             val physicalIndexedBytes = allFiles.sumOf { it.size }
 
@@ -163,7 +169,8 @@ class StorageAuditService(private val db: AppDatabase) {
                 }
             }
             for (f in allFiles) {
-                if (f.collectionId == null && f.size >= largeThresholdBytes) {
+                // Include files not already covered by an active leaf collection (prevents CANDIDATE/MISSING/parent-collection files from vanishing)
+                if ((f.collectionId == null || f.collectionId !in coveredCollectionIds) && f.size >= largeThresholdBytes) {
                     largeItems.add(
                         StorageLargeItemEntity(
                             snapshotId = snapshotId,
@@ -276,7 +283,8 @@ class StorageAuditService(private val db: AppDatabase) {
             .filter { f ->
                 f.size >= minBytes &&
                     !f.path.contains("/.mng_trash/") &&
-                    !f.path.contains("/.mng_trash_fallback/")
+                    !f.path.contains("/.mng_trash_fallback/") &&
+                    File(f.path).exists()
             }
             .sortedByDescending { it.size }
             .take(300)
@@ -301,16 +309,25 @@ class StorageAuditService(private val db: AppDatabase) {
         val entries = db.fileIndexDao().getAllEntriesSync()
         val list = mutableListOf<CleanupCandidate>()
         val junkExts = setOf("tmp", "log", "bak")
+        val protectedDirNames = setOf(
+            "download", "downloads", "documents", "pictures", "dcim", "movies",
+            "music", "alarms", "notifications", "ringtones", "podcasts",
+            "audiobooks", "recordings", "android"
+        )
+        val extRootPath = runCatching { Environment.getExternalStorageDirectory().absolutePath }.getOrDefault("/storage/emulated/0")
         for (e in entries) {
             if (e.path.contains("/.mng_trash/") || e.path.contains("/.mng_trash_fallback/")) continue
             val f = File(e.path)
             if (!f.exists()) continue
+            val isProtectedStandardDir = e.isDirectory &&
+                e.name.lowercase() in protectedDirNames &&
+                (e.parentPath == extRootPath || e.parentPath.endsWith("/emulated/0"))
             when {
                 !e.isDirectory && e.size == 0L && e.name != ".nomedia" ->
                     list.add(CleanupCandidate(e.path, e.name, 0L, false, "0 字节空文件", e.modified))
                 !e.isDirectory && e.ext.lowercase() in junkExts ->
                     list.add(CleanupCandidate(e.path, e.name, e.size, false, "临时/日志残留", e.modified))
-                e.isDirectory && (f.list()?.isEmpty() == true) && !e.name.startsWith(".") ->
+                e.isDirectory && !isProtectedStandardDir && (f.list()?.isEmpty() == true) && !e.name.startsWith(".") ->
                     list.add(CleanupCandidate(e.path, e.name, 0L, true, "空文件夹", e.modified))
             }
         }

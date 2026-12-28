@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -173,6 +174,7 @@ fun AuditScreen(
                 onInstall = { apk ->
                     val f = File(apk.filePath)
                     if (f.exists()) {
+                        val isStandardApk = f.extension.equals("apk", ignoreCase = true)
                         vm.openExternal(
                             FileNode(
                                 ref = FileRef(BackendType.LOCAL, f.absolutePath),
@@ -181,7 +183,7 @@ fun AuditScreen(
                                 isDirectory = false,
                                 size = f.length(),
                                 modified = f.lastModified(),
-                                mimeType = "application/vnd.android.package-archive"
+                                mimeType = if (isStandardApk) "application/vnd.android.package-archive" else "*/*"
                             ),
                             ctx
                         )
@@ -528,22 +530,23 @@ private fun AuditLargeFilesTab(
         }
         if (selectedItems.isNotEmpty()) {
             Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         "已选 ${selectedItems.size} 项 · ${HashUtils.formatSize(selectedItems.sumOf { it.sizeBytes })}",
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.weight(1f)
+                        style = MaterialTheme.typography.labelMedium
                     )
-                    TextButton(onClick = { checkedPaths = currentList.map { it.path }.toSet() }) { Text("全选") }
-                    TextButton(onClick = { checkedPaths = emptySet() }) { Text("清空") }
-                    Button(onClick = {
-                        onDeleteItems(selectedItems)
-                        checkedPaths = emptySet()
-                    }) { Text("移入回收站") }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                    ) {
+                        TextButton(onClick = { checkedPaths = currentList.map { it.path }.toSet() }) { Text("全选") }
+                        TextButton(onClick = { checkedPaths = emptySet() }) { Text("清空") }
+                        Button(onClick = {
+                            onDeleteItems(selectedItems)
+                            checkedPaths = emptySet()
+                        }) { Text("移入回收站") }
+                    }
                 }
             }
         }
@@ -904,37 +907,41 @@ private fun AuditCleanupTab(
                 }
             }
             Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), modifier = Modifier.fillMaxWidth()) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         if (selectedItems.isEmpty()) "共 ${filtered.size} 项，请勾选清理"
                         else "已选 ${selectedItems.size} 项 · ${HashUtils.formatSize(selectedItems.sumOf { it.size })}",
-                        modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.labelMedium
                     )
-                    TextButton(onClick = {
-                        checkedPaths = if (selectedItems.size == filtered.size && filtered.isNotEmpty()) emptySet()
-                        else filtered.map { it.path }.toSet()
-                    }) {
-                        Text(if (selectedItems.size == filtered.size && filtered.isNotEmpty()) "清空" else "全选")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                    ) {
+                        TextButton(onClick = {
+                            checkedPaths = if (selectedItems.size == filtered.size && filtered.isNotEmpty()) emptySet()
+                            else filtered.map { it.path }.toSet()
+                        }) {
+                            Text(if (selectedItems.size == filtered.size && filtered.isNotEmpty()) "清空" else "全选")
+                        }
+                        OutlinedButton(
+                            enabled = selectedItems.isNotEmpty(),
+                            onClick = {
+                                onStagePlan(selectedItems)
+                                checkedPaths = emptySet()
+                            }
+                        ) { Text("存为计划") }
+                        Button(
+                            enabled = selectedItems.isNotEmpty(),
+                            onClick = {
+                                onCleanSelected(selectedItems)
+                                checkedPaths = emptySet()
+                            }
+                        ) { Text("移入回收站") }
                     }
-                    OutlinedButton(
-                        enabled = selectedItems.isNotEmpty(),
-                        onClick = {
-                            onStagePlan(selectedItems)
-                            checkedPaths = emptySet()
-                        }
-                    ) { Text("存为计划") }
-                    Button(
-                        enabled = selectedItems.isNotEmpty(),
-                        onClick = {
-                            onCleanSelected(selectedItems)
-                            checkedPaths = emptySet()
-                        }
-                    ) { Text("移入回收站") }
                 }
             }
             LazyColumn(
@@ -996,6 +1003,14 @@ private fun AuditApkTab(
     // 0: 本地安装包, 1: 可清理, 2: 未安装/可升级, 3: 已安装应用
     var filterMode by remember { mutableIntStateOf(0) }
     var checkedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var autoScannedOnce by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (apks.isEmpty() && !autoScannedOnce) {
+            autoScannedOnce = true
+            onScan()
+        }
+    }
 
     val localAll = remember(apks) { apks.filter { !it.isInstalledApp } }
     val cleanableList = remember(localAll) { localAll.filter { it.isSafeToClean } }
@@ -1079,31 +1094,38 @@ private fun AuditApkTab(
 
         if (isLocalView && filtered.isNotEmpty()) {
             Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f), modifier = Modifier.fillMaxWidth()) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         if (selectedLocals.isEmpty()) "勾选安装包后批量移入回收站"
-                        else "已选 ${selectedLocals.size} · ${HashUtils.formatSize(selectedLocals.sumOf { it.sizeBytes })}",
+                        else "已选 ${selectedLocals.size} 项 · ${HashUtils.formatSize(selectedLocals.sumOf { it.sizeBytes })}",
                         style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.weight(1f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (filtered.any { it.isSafeToClean }) {
-                        TextButton(onClick = {
-                            checkedPaths = filtered.filter { it.isSafeToClean }.map { it.filePath }.toSet()
-                        }) { Text("勾选可清理") }
-                    }
-                    Button(
-                        enabled = selectedLocals.isNotEmpty(),
-                        onClick = {
-                            onDeleteLocals(selectedLocals)
-                            checkedPaths = emptySet()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+                    ) {
+                        if (filtered.any { it.isSafeToClean }) {
+                            TextButton(onClick = {
+                                checkedPaths = filtered.filter { it.isSafeToClean }.map { it.filePath }.toSet()
+                            }) { Text("勾选可清理") }
                         }
-                    ) { Text("移入回收站") }
+                        if (selectedLocals.isNotEmpty()) {
+                            TextButton(onClick = { checkedPaths = emptySet() }) { Text("清空") }
+                        }
+                        Button(
+                            enabled = selectedLocals.isNotEmpty(),
+                            onClick = {
+                                onDeleteLocals(selectedLocals)
+                                checkedPaths = emptySet()
+                            }
+                        ) { Text("移入回收站") }
+                    }
                 }
             }
         }
@@ -1171,6 +1193,17 @@ private fun AuditApkTab(
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
+                                    if (!apk.isInstalledApp && apk.signatureMismatch) {
+                                        Spacer(Modifier.width(4.dp))
+                                        Surface(color = SemanticDanger.copy(alpha = 0.16f), shape = RoundedCornerShape(4.dp)) {
+                                            Text(
+                                                "签名不同",
+                                                color = SemanticDanger,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
                                 }
                                 Text(
                                     buildString {
@@ -1209,15 +1242,20 @@ private fun AuditApkTab(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     if (!apk.isInstalledApp) {
+                                        val isStandardApk = apk.filePath.lowercase().endsWith(".apk")
                                         OutlinedButton(onClick = { onDeleteLocals(listOf(apk)) }) {
                                             Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
                                             Text("清理")
                                         }
                                         Button(onClick = { onInstall(apk) }) {
-                                            Icon(Icons.Default.Android, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(
+                                                if (isStandardApk) Icons.Default.Android else Icons.Default.OpenInNew,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
                                             Spacer(Modifier.width(4.dp))
-                                            Text("安装")
+                                            Text(if (isStandardApk) "安装" else "打开")
                                         }
                                     } else {
                                         OutlinedButton(onClick = { onBackup(apk) }) {

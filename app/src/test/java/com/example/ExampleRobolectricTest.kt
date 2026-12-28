@@ -622,4 +622,58 @@ class ExampleRobolectricTest {
         assertEquals(1, flat.size)
         assertEquals("movie_clip.mp4", flat.first().displayName)
     }
+
+    @Test
+    fun storageAuditService_keepsCandidateCollectionLargeFilesAndSkipsGhostEntriesAndStandardDirs() = runTest {
+        val dir = tmp.newFolder("edge_audit")
+        val candColId = db.collectionDao().upsert(
+            CollectionEntity(
+                name = "PendingPack",
+                type = CollectionType.COMIC,
+                sourceType = CollectionSourceType.FOLDER,
+                confidence = 0.65f,
+                status = CollectionStatus.CANDIDATE,
+                backendType = BackendType.LOCAL,
+                sourcePath = dir.absolutePath,
+                memberCount = 1,
+                totalSize = 15L * 1024 * 1024
+            )
+        )
+        val realBig = File(dir, "real_15mb.cbz").apply { writeBytes(ByteArray(16)) }
+        val ghostBigPath = File(dir, "deleted_outside.mp4").absolutePath
+        val stdDownload = File("/storage/emulated/0/Download")
+
+        db.fileIndexDao().upsertAll(
+            listOf(
+                FileIndexEntity(
+                    path = realBig.absolutePath, parentPath = dir.absolutePath, name = realBig.name,
+                    ext = "cbz", isDirectory = false, size = 15L * 1024 * 1024, modified = realBig.lastModified(),
+                    mimeType = "application/zip", isHidden = false, collectionId = candColId
+                ),
+                FileIndexEntity(
+                    path = ghostBigPath, parentPath = dir.absolutePath, name = "deleted_outside.mp4",
+                    ext = "mp4", isDirectory = false, size = 25L * 1024 * 1024, modified = 100L,
+                    mimeType = "video/mp4", isHidden = false
+                ),
+                FileIndexEntity(
+                    path = stdDownload.absolutePath, parentPath = "/storage/emulated/0", name = "Download",
+                    ext = "", isDirectory = true, size = 0L, modified = 100L,
+                    mimeType = "vnd.android.document/directory", isHidden = false
+                )
+            )
+        )
+
+        val audit = com.example.core.audit.StorageAuditService(db)
+        val snapId = audit.runFullAudit().getOrThrow()
+        val large10 = db.auditDao().observeLargeItems(snapId, 10L * 1024 * 1024).first()
+        assertEquals(1, large10.size)
+        assertEquals("real_15mb.cbz", large10.first().displayName)
+
+        val flat = audit.findLargeSingleFiles(10L * 1024 * 1024)
+        assertEquals(1, flat.size)
+        assertEquals("real_15mb.cbz", flat.first().displayName)
+
+        val cleanup = audit.findCleanupCandidates()
+        assertFalse(cleanup.any { it.path == stdDownload.absolutePath })
+    }
 }

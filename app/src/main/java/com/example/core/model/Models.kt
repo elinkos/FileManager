@@ -246,7 +246,8 @@ data class ApkPackageInfo(
     val isInstalledApp: Boolean = false,
     val modified: Long = 0L,
     val installStatus: ApkInstallStatus = if (isInstalledApp) ApkInstallStatus.INSTALLED_APP else ApkInstallStatus.NOT_INSTALLED,
-    val installedVersionCode: Long? = null
+    val installedVersionCode: Long? = null,
+    val signatureMismatch: Boolean = false
 ) {
     val isSafeToClean: Boolean
         get() = !isInstalledApp && installStatus in setOf(
